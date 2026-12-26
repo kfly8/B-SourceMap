@@ -48,23 +48,79 @@ B::SourceMap - Find where in the source each operator of the optree came from
 
 =head1 SYNOPSIS
 
+With this F<Price.pm>:
+
+    1  package Price;
+    2  use v5.38;
+    3
+    4  sub discounted ($price, $member, $coupon) {
+    5      # Members, and big orders with a coupon
+    6      if ($member || $coupon && $price >= 5000) { return $price * 0.9 }
+    7      return $price;
+    8  }
+
+this program:
+
     use B::SourceMap;
 
-    my $operators = B::SourceMap->record('/path/to/Price.pm', sub { require Price });
+    my $operators = B::SourceMap->record('Price.pm', sub { require Price });
 
-    for my $operator (@$operators) {
-        next if $operator->{unknown};
-        say "$operator->{op} is $operator->{text} at $operator->{line}:$operator->{column}";
+    for my $operator (grep { !$_->{unknown} } @$operators) {
+        printf "%d:%-3d %-3s %s\n", $operator->@{qw(line column text op)};
     }
-    # and is if at 6:13
-    # and is && at 6:24
-    # ge is >= at 6:34
+
+prints where each operator is, and the op that perl made of it:
+
+    6:4   if  and
+    6:16  ||  or
+    6:27  &&  and
+    6:37  >=  ge
+    6:62  *   multiply
 
 =head1 DESCRIPTION
 
 Perl compiles the source into a tree of ops, the optree. An op does not know where it came
-from: only the file and the line of its statement are kept. This module fills the gap for
-operators such as C<&&>, C<==>, C<+>, C<? :> and C<if>.
+from: only the file and the line of its statement are kept. This module adds the missing part, the
+exact place in the source, for operators such as C<&&>, C<==>, C<+>, C<? :> and C<if>.
+
+=head2 Why not B?
+
+L<B> tells everything about the ops, and this module does not replace it. But for B, the C<if> and
+the C<&&> above are the same thing: an C<and>, on line 6. The two together, from F<eg/with-b.pl>:
+
+    and                B: line 6   B::SourceMap: if at 6:4
+      or               B: line 6   B::SourceMap: || at 6:16
+        and            B: line 6   B::SourceMap: && at 6:27
+          ge           B: line 6   B::SourceMap: >= at 6:37
+      multiply         B: line 6   B::SourceMap: * at 6:62
+
+=over 4
+
+=item * To look at the ops of a sub, use L<B::Concise>.
+
+=item * To get code from the ops, use L<B::Deparse>. It writes new code that does the same: here
+C<||> becomes C<or>, and the comment is gone.
+
+=item * When the line is enough, use L<B>.
+
+=item * To point at an operator of the source, or to change that one and nothing else, use this module.
+
+=back
+
+=head2 What it is good for
+
+A tool can change one operator and leave the rest of the source alone. This is what mutation testing
+needs, to see whether the tests notice. From F<eg/mutants.pl>:
+
+    6:16    if ($member && $coupon && $price >= 5000) { return $price * 0.9 }
+    6:27    if ($member || $coupon || $price >= 5000) { return $price * 0.9 }
+    6:37    if ($member || $coupon && $price > 5000) { return $price * 0.9 }
+    6:62    if ($member || $coupon && $price >= 5000) { return $price / 0.9 }
+
+Others could tell which part of a condition the tests never made true, which operator gave a warning,
+or draw the value of each operand below a failed assertion.
+
+=head2 What it finds
 
 The operators are the infix ones for arithmetic, strings, comparisons, bits and logic, with their
 assignments such as C<+=> and C<||=>; C<? :>; and the keywords C<if>, C<unless>, C<elsif>, C<while>,
