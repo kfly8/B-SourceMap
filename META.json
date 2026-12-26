@@ -1,5 +1,5 @@
 {
-   "abstract" : "It's new $module",
+   "abstract" : "Find where in the source each operator of the optree came from",
    "author" : [
       "kobaken <kentafly88@gmail.com>"
    ],
@@ -42,12 +42,12 @@
       },
       "runtime" : {
          "requires" : {
-            "perl" : "5.008001"
+            "perl" : "v5.38.0"
          }
       },
       "test" : {
          "requires" : {
-            "Test::More" : "0.98"
+            "Test2::V0" : "0.000147"
          }
       }
    },

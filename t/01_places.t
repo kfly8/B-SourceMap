@@ -1,0 +1,69 @@
+use v5.38;
+use Test2::V0;
+use lib 't/lib';
+use Compiled qw(places_of operators_of);
+
+# Each code is one sub; the places are those of its operators, from the outside to the inside
+sub places ($code, @expected) {
+    my $context = context();
+    is places_of($code), \@expected, $code =~ s/\n/\\n/gr;
+    $context->release;
+}
+
+subtest 'infix operators' => sub {
+    places 'sub { $_[0] == 1 }',            '== 1:12';
+    places 'sub { $_[0] && $_[1] || $_[2] }', '|| 1:21', '&& 1:12';
+    places 'sub { $_[0] - $_[1] - $_[2] }',  '- 1:20', '- 1:12';
+    places 'sub { $_[0] . $_[1] }',          '. 1:12';
+    places 'sub { my $n = shift || 1; $n }', '|| 1:20';
+    places 'sub { my $n = shift // 1; $n }', '// 1:20';
+    places 'sub { my $n = wantarray && $_[0]; $n }', '&& 1:24';
+    places 'sub { $_[0] += 1; $_[1] ||= 2 }', '+= 1:12', '||= 1:24';
+    places 'sub { $_[0] ? $_[1] : $_[2] }',  '? 1:12';
+    places 'sub { (time) x$_[0] }',          'x 1:13';
+};
+
+subtest 'the text is what is written, not what the op does' => sub {
+    is operators_of('sub { return 1 if !$_[0]; 2 }'), [hash { field op => 'or'; field text => 'if'; etc }];
+};
+
+subtest 'conditions' => sub {
+    places 'sub { if ($_[0] && $_[1]) { 1 } }',         'if 1:6', '&& 1:16';
+    places 'sub { unless ($_[0]) { 1 } }',              'unless 1:6';
+    places 'sub { if ($_[0]) { 1 } elsif ($_[1]) { 2 } else { 3 } }', 'if 1:6', 'elsif 1:23';
+    places 'sub { return 1 if $_[0]; 2 }',              'if 1:15';
+    places "sub { return\n  unless \$_[0]; 2 }",        'unless 2:2';
+    places 'sub { if (wantarray) { 1 } }',              'if 1:6';
+    places 'sub { if (${ $_[0] }{key}) { 1 } }',        'if 1:6';
+    places 'sub { if (!eval { $_[0]->run; 1 }) { 1 } }', 'if 1:6';
+};
+
+subtest 'loops' => sub {
+    places 'sub { while ($_[0] < 3) { $_[0]++ } }',        'while 1:6', '< 1:19';
+    places 'sub { while (<STDIN>) { print 1 } }',          'while 1:6';
+    places 'sub { do { $_[0]++ } until ($_[0] > 3) }',     'until 1:21', '> 1:34';
+    places 'sub { 1 while $_[0]->next }',                  'while 1:8';
+    places 'sub { for (my $i = 0; $i < 3; $i++) { 1 } }',  'for 1:6', '< 1:25';
+    places 'sub { for my $n (@_) { return 1 if $n } }',    'if 1:32';
+};
+
+subtest 'what comes near the operators' => sub {
+    places 'sub { ($_[0] || $_[1]) && sub { $_[0] && 1 } }', '&& 1:38', '&& 1:23', '|| 1:13';
+    places 'sub { $_[0] & &main::name }',             '& 1:12';
+    places "sub { \$_[0] # && ||\n  && \$_[1] }",     '&& 2:2';
+    places 'sub { "$_[0] && " && $_[1] }',            '&& 1:18', 'concat: in a quote';
+    places "sub { if (\$_[0] =~ / ^\n \\d+ /x) { 1 } }", 'if 1:6';
+    places "sub { join('', <<A) . \$_[0] }\n&& ||\nA\n;sub { \$_[0] || 1 }", '. 1:20', '|| 4:13';
+    places 'sub { $_[0] || !0 && !1 }',               '|| 1:12';
+    places "sub { (\$_[0] or #\n1) && \$_[1] }",      '&& 2:3', 'or 1:13';
+    places "sub {\n  # more\n  1 while \$_[0]->next }", 'while 3:4';
+};
+
+subtest 'what is not in the source' => sub {
+    places 'sub { return 60 * 5 }';
+    places 'sub { "$_[0] and" }',        'concat: in a quote';
+    places 'eval q{sub { $_[0] && 1 }}';
+    places qq{# line 7\nsub { \$_[0] && 1 }}, 'and: other text';
+};
+
+done_testing;

@@ -30,4 +30,4 @@ MYMETA.*
 
 /B-SourceMap-*
 lib/B/SourceMap.c
-!lib/B/ppport.h
+
