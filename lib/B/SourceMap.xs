@@ -165,7 +165,7 @@ static unit_t *current_unit(pTHX) {
     U32 i;
     if (!active || !PL_parser || PL_curcop != &PL_compiling) return NULL;
     /* A string eval may claim any file and line with #line, but its text is not there. */
-    if ((PL_in_eval & EVAL_INEVAL) && !(PL_in_eval & EVAL_INREQUIRE)) return NULL;
+    if (cxstack_ix >= 0 && CxREALEVAL(CX_CUR())) return NULL;
     name = CopFILE(&PL_compiling);
     if (!name) return NULL;
     for (i = unit_count; i-- > 0;) if (units[i].parser == PL_parser && strEQ(units[i].name, name)) return &units[i];

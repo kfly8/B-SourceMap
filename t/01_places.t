@@ -1,7 +1,8 @@
 use v5.38;
 use Test2::V0;
 use lib 't/lib';
-use Compiled qw(places_of operators_of);
+use Compiled qw(places_of operators_of write_module);
+use B::SourceMap;
 
 # Each code is one sub; the places are those of its operators, from the outside to the inside
 sub places ($code, @expected) {
@@ -64,6 +65,15 @@ subtest 'what is not in the source' => sub {
     places 'sub { "$_[0] and" }',        'concat: in a quote';
     places 'eval q{sub { $_[0] && 1 }}';
     places qq{# line 7\nsub { \$_[0] && 1 }}, 'and: other text';
+};
+
+subtest 'ways to load a file' => sub {
+    my $path  = write_module('sub { $_[0] && 1 }');
+    my $outer = write_module("do '$path'; delete \$INC{'$path'}; eval q{require '$path'}; sub { \$_[0] || 1 }");
+    my sub texts ($wanted, $code) { return [map { $_->{text} } B::SourceMap->record($wanted, $code)->@*] }
+
+    is texts($path, sub { do $path }), ['&&'], 'do';
+    is texts($path, sub { do $outer }), ['&&', '&&'], 'from another file, by do and by require in a string eval';
 };
 
 done_testing;
