@@ -95,15 +95,17 @@ It does not parse Perl. It listens while perl itself does, so new syntax does no
 
 ```perl
 my $operators = B::SourceMap->record($path, $code);
+my $operators = B::SourceMap->record(\@paths, $code);
 ```
 
-Runs the code, and returns a reference to an array of the operators compiled meanwhile from the
-files whose path ends with `$path`. The file must not be loaded yet. Each operator is a hash:
+Runs the code, and returns a reference to an array of the operators compiled meanwhile from these
+files. A path is a whole one, or only its end: `Price.pm` is also `/home/me/lib/Price.pm`. The files
+must not be loaded yet. Each operator is a hash:
 
 - op, address
 
     The name of the op, and its address, as `${ $op }` of a [B::OP](https://metacpan.org/pod/B%3A%3AOP). The address is valid as long
-    as the sub exists.
+    as the sub exists. Perl frees the code outside of any sub as soon as it has run.
 
 - file, line, column, text
 
@@ -119,6 +121,17 @@ files whose path ends with `$path`. The file must not be loaded yet. Each operat
     Set when the place is not known, to the reason. There is no line, column or text then.
     `in a quote` is an operator that is not in the source, such as the concatenation in `"a $b"`,
     or that is inside a string or a pattern.
+
+## start, stop
+
+```perl
+B::SourceMap->start(@paths);
+...
+my $operators = B::SourceMap->stop;
+```
+
+The two halves of `record`, for when the code that loads the files is not yours to call, as in the
+`require__before` hook of ["%{^HOOK}" in perlvar](https://metacpan.org/pod/perlvar#HOOK).
 
 # LIMITATIONS
 

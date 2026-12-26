@@ -6,12 +6,22 @@ our $VERSION = "v0.0.1";
 use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
 
-sub record ($class, $path, $code) {
-    _start($path);
+sub record ($class, $paths, $code) {
+    $class->start(ref $paths eq 'ARRAY' ? @$paths : $paths);
     my $loaded = eval { $code->(); 1 };
     my $error  = $@;
-    my $found  = _stop();
+    my $found  = $class->stop;
     die $error unless $loaded;
+    return $found;
+}
+
+sub start ($class, @paths) {
+    _start([map { "$_" } @paths]);
+    return;
+}
+
+sub stop ($class) {
+    my $found = _stop();
 
     my %lines;
     for my $operator (@$found) {
@@ -134,16 +144,18 @@ B<This is an experiment.> The interface will change.
 =head2 record
 
     my $operators = B::SourceMap->record($path, $code);
+    my $operators = B::SourceMap->record(\@paths, $code);
 
-Runs the code, and returns a reference to an array of the operators compiled meanwhile from the
-files whose path ends with C<$path>. The file must not be loaded yet. Each operator is a hash:
+Runs the code, and returns a reference to an array of the operators compiled meanwhile from these
+files. A path is a whole one, or only its end: F<Price.pm> is also F</home/me/lib/Price.pm>. The files
+must not be loaded yet. Each operator is a hash:
 
 =over 4
 
 =item op, address
 
 The name of the op, and its address, as C<${ $op }> of a L<B::OP>. The address is valid as long
-as the sub exists.
+as the sub exists. Perl frees the code outside of any sub as soon as it has run.
 
 =item file, line, column, text
 
@@ -161,6 +173,15 @@ C<in a quote> is an operator that is not in the source, such as the concatenatio
 or that is inside a string or a pattern.
 
 =back
+
+=head2 start, stop
+
+    B::SourceMap->start(@paths);
+    ...
+    my $operators = B::SourceMap->stop;
+
+The two halves of C<record>, for when the code that loads the files is not yours to call, as in the
+C<require__before> hook of L<perlvar/%{^HOOK}>.
 
 =head1 LIMITATIONS
 

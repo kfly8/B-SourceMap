@@ -41,6 +41,7 @@ for my $file (@ARGV) {
     $total{$_} += $count{$_} for keys %count;
 }
 say join '  ', 'TOTAL', map { "$_ " . ($total{$_} // 0) } qw(operators unknown right unconfirmed);
+die "No operator at all\n" if !$total{operators};
 
 # In a child, so that nothing of the changed code stays here
 sub compile ($file, $source) {
@@ -51,7 +52,8 @@ sub compile ($file, $source) {
         open STDERR, '>', '/dev/null';
         alarm 5;
         local @INC = (sub ($self, $wanted) { return if $wanted ne $file; my $copy = $source; open my $in, '<', \$copy; return $in }, @INC);
-        B::SourceMap::_start($file);
+        # Not stop, which would look for the text in the file: the source is not the one of the file
+        B::SourceMap->start($file);
         eval { require $file };
         store_fd(B::SourceMap::_stop(), $write);
         close $write;

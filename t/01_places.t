@@ -88,6 +88,21 @@ subtest 'ways to load a file' => sub {
     my sub texts ($wanted, $code) { return [map { $_->{text} } B::SourceMap->record($wanted, $code)->@*] }
 
     is texts($path, sub { do $path }), ['&&'], 'do';
+    is texts([$path, $outer], sub { do $_ for $outer, $path }), ['||', '&&', '&&', '&&'], 'several files, the whole of the first before what it loads';
+    is texts([], sub { do $path }), [], 'no file';
+
+    my ($directory, $name) = $path =~ m{\A(.+)/(.+)\z};
+    is texts($name, sub { do $path }), ['&&'], 'the end of the path';
+    is texts(substr($name, 1), sub { do $path }), [], 'not a part of a name';
+
+    my $object = bless { path => $path }, 'Some::Path';
+    { package Some::Path; use overload '""' => sub ($self, @) { $self->{path} } }
+    is texts($object, sub { do $path }), ['&&'], 'an object that is a path';
+
+    B::SourceMap->start($name);
+    do $path;
+    is [map { $_->{text} } B::SourceMap->stop->@*], ['&&'], 'start and stop';
+    like dies { B::SourceMap->stop }, qr/not recording/, 'stop without start';
     is texts($path, sub { do $outer }), ['&&', '&&'], 'from another file, by do and by require in a string eval';
 };
 
