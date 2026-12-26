@@ -69,7 +69,7 @@ enum { NO_TOKEN = -1, AMBIGUOUS = -2, IN_QUOTE = -3 };
 
 static PER_THREAD struct {
     bool     active;
-    SV      *file_filter;   /* what the names of the files end with */
+    AV      *paths;         /* the files to record */
     unit_t  *units;
     U32      unit_count;
     entry_t *entries;
@@ -184,10 +184,21 @@ static bool listed(const char *list, const char *text) {
 
 /* ---- Where the lexer is ---- */
 
+/* Whether the name of a file is one of the paths, or ends with one of them after a slash. */
+static bool is_wanted(pTHX_ const char *name) {
+    const STRLEN name_length = strlen(name);
+    SSize_t i;
+    for (i = 0; i <= av_top_index(recording.paths); i++) {
+        STRLEN length;
+        const char *path = SvPV(*av_fetch(recording.paths, i, FALSE), length);
+        if (!length || length > name_length || memNE(name + name_length - length, path, length)) continue;
+        if (length == name_length || *path == '/' || name[name_length - length - 1] == '/') return TRUE;
+    }
+    return FALSE;
+}
+
 static unit_t *current_unit(pTHX) {
     const char *name;
-    STRLEN length, name_length;
-    const char *wanted;
     U32 i;
     if (!recording.active || !PL_parser || PL_curcop != &PL_compiling) return NULL;
     /* A string eval may claim any file and line with #line, but its text is not there. */
@@ -195,9 +206,7 @@ static unit_t *current_unit(pTHX) {
     name = CopFILE(&PL_compiling);
     if (!name) return NULL;
     for (i = recording.unit_count; i-- > 0;) if (recording.units[i].parser == PL_parser && strEQ(recording.units[i].name, name)) return &recording.units[i];
-    wanted = SvPV(recording.file_filter, length);
-    name_length = strlen(name);
-    if (name_length < length || memNE(name + name_length - length, wanted, length)) return NULL;
+    if (!is_wanted(aTHX_ name)) return NULL;
     Renew(recording.units, recording.unit_count + 1, unit_t);
     Zero(&recording.units[recording.unit_count], 1, unit_t);
     recording.units[recording.unit_count].name = savepv(name);
@@ -498,7 +507,7 @@ MODULE = B::SourceMap  PACKAGE = B::SourceMap
 PROTOTYPES: DISABLE
 
 void
-_start(SV *suffix)
+_start(AV *paths)
   PREINIT:
     int i;
   CODE:
@@ -507,7 +516,8 @@ _start(SV *suffix)
     for (i = 0; i < MAXO; i++) if (!must_stay_unhooked(i)) wrap_op_checker(i, check_of_type[i], &previous_check[i]);
     wrap_keyword_plugin(on_word, &previous_keyword_plugin);
     wrap_infix_plugin(on_infix, &previous_infix_plugin);
-    recording.file_filter = newSVsv(suffix);
+    recording.paths = newAV();
+    for (i = 0; i <= av_top_index(paths); i++) av_push(recording.paths, newSVsv(*av_fetch(paths, i, FALSE)));
     recording.results = newAV();
     recording.entry_size = 4096; Newxz(recording.entries, recording.entry_size, entry_t);
     recording.active = TRUE;
@@ -522,7 +532,7 @@ _stop()
     for (i = 0; i < recording.unit_count; i++) { Safefree(recording.units[i].name); Safefree(recording.units[i].tokens); }
     Safefree(recording.units); recording.units = NULL; recording.unit_count = 0;
     Safefree(recording.entries); recording.entries = NULL; recording.entry_size = recording.entry_count = 0;
-    SvREFCNT_dec(recording.file_filter); recording.file_filter = NULL;
+    SvREFCNT_dec(recording.paths); recording.paths = NULL;
     RETVAL = newRV_noinc((SV *)recording.results);
     recording.results = NULL;
   OUTPUT:
