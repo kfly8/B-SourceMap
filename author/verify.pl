@@ -116,7 +116,8 @@ sub inserted ($before, $after, $index, $op) {
         if (kind($after->[$spot]) eq $op) {
             my $outer = $spot;
             $outer-- while $outer - 1 > $index && ($after->[$outer]{parent} // -1) == $outer - 1;
-            return if ($after->[$outer]{parent} // -1) == $index;
+            return if ($after->[$outer]{parent} // -1) == $index
+                && !grep { kind($before->[$_]) ne kind($after->[$_ + 1]) } $spot .. $#$before;
         }
         last if !$spot || kind($before->[$spot - 1]) ne $op;
     }

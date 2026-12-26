@@ -6,7 +6,8 @@ use B::SourceMap;
 
 our @EXPORT_OK = qw(write_module operators_of places_of);
 
-my $directory = File::Temp->newdir;
+# Not newdir: the end of a thread would remove the directory, with its copy of the object
+my $directory = File::Temp::tempdir(CLEANUP => 1);
 my $count     = 0;
 
 # Writes a file that can be required, and returns its path

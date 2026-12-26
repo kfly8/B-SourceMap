@@ -67,6 +67,8 @@ Each one was a real defect of an earlier version. The tests keep them away.
 - After a quote of several lines the line number goes back to the first one.
 - Ops that are not in the source are made late: `unstack`, `enter`, the `$_ =` of `while (<$fh>)`, and the
   `and` that ends a `foreach`.
+- Perl checks every op but the ones between statements (`nextstate`). A new op often has the address of one
+  that was freed, so these must not be looked up: they would get the place of the other one.
 - A string eval can claim any file and line, as exception classes do. It is skipped.
 
 ## How it is checked
@@ -75,6 +77,7 @@ Each one was a real defect of an earlier version. The tests keep them away.
   that op is what changed. This does not depend on how the place was found.
 - `t/03_property.t` makes expressions at random, together with the places of their operators.
 - `t/02_same_optree.t` compares the ops with and without the hooks.
+- `t/04_again.t` lets Perl reuse the memory of many ops.
 - `author/survey.pl` maps every module that is installed, to find code that no test has thought of.
 
 ## Not done yet
@@ -82,4 +85,5 @@ Each one was a real defect of an earlier version. The tests keep them away.
 - Prefix operators (`!`, `++`), function calls and assignments.
 - An interface in C, for tools that want the place of an op while perl compiles.
 - `(0)x3`, where the lexer calls no hook for the `x`.
-- Perl with threads is not tested.
+- `$x < $y < $z`: the second op does not hold its left operand.
+- Code in a pattern, `(?{ ... })`, is not reported at all.

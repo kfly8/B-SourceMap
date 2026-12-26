@@ -58,7 +58,15 @@ typedef struct {
 enum { NO_TOKEN = -1, AMBIGUOUS = -2, IN_QUOTE = -3 };
 
 static bool active;
-static SV *file_filter;
+#ifdef USE_ITHREADS
+/* Everything here belongs to the thread that records: the hooks see the others as well. */
+static PerlInterpreter *recorder;
+#define IS_RECORDER (aTHX == recorder)
+#else
+#define IS_RECORDER TRUE
+#endif
+static bool hooked;
+static char *file_filter; /* what the names of the files end with */
 static unit_t *units;
 static U32 unit_count;
 static entry_t *entries;
@@ -108,6 +116,13 @@ static const char *texts_of(U16 type) {
         case OP_BIT_AND: case OP_NBIT_AND:    return " & &= ";
         case OP_BIT_OR: case OP_NBIT_OR:      return " | |= ";
         case OP_BIT_XOR: case OP_NBIT_XOR:    return " ^ ^= ";
+        case OP_SBIT_AND:                     return " &. &.= ";
+        case OP_SBIT_OR:                      return " |. |.= ";
+        case OP_SBIT_XOR:                     return " ^. ^.= ";
+        case OP_LEFT_SHIFT:                   return " << <<= ";
+        case OP_RIGHT_SHIFT:                  return " >> >>= ";
+        case OP_XOR:                          return " xor ^^ ";
+        case OP_ISA:                          return " isa ";
         /* Perl turns !A && B into A || B, so the token cannot be told from the op. */
         case OP_AND: case OP_OR:              return " && || and or ";
         case OP_DOR:                          return " // ";
@@ -132,21 +147,28 @@ static bool is_implicit(const OP *op) {
 
 /* while (<$fh>) becomes while (defined($_ = <$fh>)), and Perl adds the rest after it has read
  * the block. Returns the part that is in the source, or NULL. */
-static const OP *without_implicit_topic(const OP *op) {
-    const OP *assign, *kid;
+static const OP *without_implicit_topic(pTHX_ const OP *op) {
+    const OP *assign, *kid, *written = NULL;
+    bool to_topic = FALSE;
     if (op->op_type != OP_DEFINED || !(op->op_flags & OPf_KIDS)) return NULL;
     assign = cUNOPx(op)->op_first;
     if ((assign->op_type != OP_SASSIGN && assign->op_type != OP_NULL) || !(assign->op_flags & OPf_KIDS)) return NULL;
     for (kid = cUNOPx(assign)->op_first; kid; kid = OpSIBLING(kid)) {
         const OP *value = kid->op_type == OP_NULL && (kid->op_flags & OPf_KIDS) ? cUNOPx(kid)->op_first : kid;
-        switch (value->op_type) { case OP_READLINE: case OP_GLOB: case OP_READDIR: case OP_SHIFT: case OP_EACH: case OP_AEACH: return kid; }
+        switch (value->op_type) {
+            case OP_READLINE: case OP_GLOB: case OP_READDIR: case OP_SHIFT: case OP_EACH: case OP_AEACH: written = kid; break;
+            case OP_GV: to_topic = cGVOPx_gv(value) == PL_defgv; break;
+            case OP_RV2SV: to_topic = cUNOPx(value)->op_first->op_type == OP_GV && cGVOPx_gv(cUNOPx(value)->op_first) == PL_defgv; break;
+        }
     }
-    return NULL;
+    return to_topic ? written : NULL;
 }
 
-/* Perl adds these around the operands, some of them long after it has read the operands. */
+/* Perl adds these around the operands, some of them long after it has read the operands. The ones
+ * between the statements are not even checked: an entry could only be the one of an op that was
+ * freed, and had the same address. */
 static bool is_added(const OP *op) {
-    switch (op->op_type) { case OP_UNSTACK: case OP_ENTER: case OP_PUSHMARK: case OP_NULL: return TRUE; }
+    switch (op->op_type) { case OP_NEXTSTATE: case OP_DBSTATE: case OP_UNSTACK: case OP_ENTER: case OP_PUSHMARK: case OP_NULL: return TRUE; }
     return FALSE;
 }
 
@@ -163,13 +185,14 @@ static unit_t *current_unit(pTHX) {
     STRLEN length, name_length;
     const char *wanted;
     U32 i;
-    if (!active || !PL_parser || PL_curcop != &PL_compiling) return NULL;
+    if (!active || !IS_RECORDER || !PL_parser || PL_curcop != &PL_compiling) return NULL;
     /* A string eval may claim any file and line with #line, but its text is not there. */
     if (cxstack_ix >= 0 && CxREALEVAL(CX_CUR())) return NULL;
     name = CopFILE(&PL_compiling);
     if (!name) return NULL;
     for (i = unit_count; i-- > 0;) if (units[i].parser == PL_parser && strEQ(units[i].name, name)) return &units[i];
-    wanted = SvPV(file_filter, length);
+    wanted = file_filter;
+    length = strlen(wanted);
     name_length = strlen(name);
     if (name_length < length || memNE(name + name_length - length, wanted, length)) return NULL;
     Renew(units, unit_count + 1, unit_t);
@@ -225,7 +248,11 @@ static int on_word(pTHX_ char *word, STRLEN length, OP **op) {
     unit_t *unit = current_unit(aTHX);
     if (unit && !in_quote(aTHX)) {
         const char *at = PL_parser->bufptr - length;
-        if (at >= SvPVX(PL_parser->linestr) && memEQ(at, word, length)) add_token(aTHX_ unit, at, word, length, TRUE);
+        if (at >= SvPVX(PL_parser->linestr) && memEQ(at, word, length)) {
+            /* The only assignment that starts with a letter */
+            if (length == 1 && *word == 'x' && PL_parser->expect == XOPERATOR && at[1] == '=') add_token(aTHX_ unit, at, "x=", 2, TRUE);
+            else add_token(aTHX_ unit, at, word, length, TRUE);
+        }
     }
     return previous_keyword_plugin(aTHX_ word, length, op);
 }
@@ -371,7 +398,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     const entry_t *entry = entry_of(op);
     const bool mine = entry->op && entry->unit == unit;
     const bool wanted = texts_of(op->op_type) && !is_implicit(op);
-    const OP *written = without_implicit_topic(op);
+    const OP *written = without_implicit_topic(aTHX_ op);
     HV *result = NULL;
     if (wanted) {
         result = newHV();
@@ -395,6 +422,8 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
             whole.known = TRUE;
         }
     }
+    /* s/PATTERN/EXPRESSION/e keeps the expression elsewhere. It is inside of a quote. */
+    if (op->op_type == OP_SUBST && cPMOPx(op)->op_pmreplrootu.op_pmreplroot) (void)report(aTHX_ cPMOPx(op)->op_pmreplrootu.op_pmreplroot, unit, parent);
     /* An op made of others is made late, when the lexer has already read on: only the others count. */
     if (!whole.known && mine && !is_added(op)) { whole.known = TRUE; whole.quoted = entry->quoted; whole.first = whole.last = entry->at; }
     if (wanted) describe(aTHX_ result, &units[unit], find_token(op, &units[unit], operands[0], operands[1], mine && entry->quoted), whole);
@@ -477,33 +506,42 @@ MODULE = B::SourceMap  PACKAGE = B::SourceMap
 PROTOTYPES: DISABLE
 
 void
-_start(SV *suffix)
+_start(const char *suffix)
+  PREINIT:
+    bool busy;
   CODE:
-    if (active) croak("B::SourceMap is already recording");
-    if (!file_filter) {
+    OP_CHECK_MUTEX_LOCK;
+    busy = active;
+#ifdef USE_ITHREADS
+    if (!busy) recorder = aTHX;
+#endif
+    active = TRUE;
+    OP_CHECK_MUTEX_UNLOCK;
+    if (busy) croak("B::SourceMap is already recording");
+    if (!hooked) {
         int i;
         for (i = 0; i < MAXO; i++) if (!must_stay_unhooked(i)) wrap_op_checker(i, check_of_type[i], &previous_check[i]);
         previous_peep = PL_peepp; PL_peepp = on_peep;
         wrap_keyword_plugin(on_word, &previous_keyword_plugin);
         wrap_infix_plugin(on_infix, &previous_infix_plugin);
     }
-    SvREFCNT_dec(file_filter);
-    file_filter = newSVsv(suffix);
+    hooked = TRUE;
+    file_filter = savesharedpv(suffix);
     results = newAV();
     if (!entries) { entry_size = 4096; Newxz(entries, entry_size, entry_t); }
-    active = TRUE;
 
 SV *
 _stop()
   CODE:
     U32 i;
-    if (!active) croak("B::SourceMap is not recording");
-    active = FALSE;
+    if (!active || !IS_RECORDER) croak("B::SourceMap is not recording");
     for (i = 0; i < unit_count; i++) { Safefree(units[i].name); Safefree(units[i].tokens); }
     Safefree(units); units = NULL; unit_count = 0;
     Safefree(entries); entries = NULL; entry_size = entry_count = 0;
     RETVAL = newRV_noinc((SV *)results);
     results = NULL;
+    PerlMemShared_free(file_filter); file_filter = NULL;
+    active = FALSE;
   OUTPUT:
     RETVAL
 

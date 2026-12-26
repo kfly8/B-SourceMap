@@ -31,9 +31,10 @@ for my $file (map { $files[$_] } grep { $_ % $parts == $part } 0 .. $#files) {
         POSIX::_exit(0);
     }
     close $write;
-    chomp(my ($count, @lost) = <$read>);
+    my ($count, @lost) = <$read>;
     waitpid $pid, 0;
-    next if !defined $count;
+    next if !defined $count; # it does not load here
+    chomp($count, @lost);
     $modules++;
     $operators += $count;
     $unknown   += @lost;

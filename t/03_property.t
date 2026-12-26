@@ -16,7 +16,7 @@ use Test2::Tools::FastCheck;
 $SIG{__WARN__} = sub { };
 
 my $space    = fc->constant_from(' ', "\n", "\t", " # && || ( if\n", '  ');
-my $operator = fc->constant_from(qw(&& || // == != < > <= >= <=> eq ne lt gt le ge cmp + - * / % ** . x & | ^ and or ?));
+my $operator = fc->constant_from(qw(&& || // == != < > <= >= <=> eq ne lt gt le ge cmp + - * / % ** . x & | ^ << >> and or xor ?));
 my $variable = fc->constant_from(
     '$_[0]', '$x', 'wantarray', '!$x', 'defined($x)', '"a$x"', '$h{and}', '${$x}{or}', 'f($x, $y)', '-$x', '[$x, $y]', 'sub { $x }', '&f', '$x =~ /&&/',
 );

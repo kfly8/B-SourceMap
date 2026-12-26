@@ -1,7 +1,7 @@
 package B::SourceMap;
 use v5.38;
 
-our $VERSION = "0.01";
+our $VERSION = "v0.0.1";
 
 use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
@@ -27,6 +27,7 @@ sub record ($class, $path, $code) {
 
 sub _read_lines ($path) {
     open my $in, '<:raw', $path or return [];
+    local $/ = "\n";
     return [<$in>];
 }
 
@@ -64,6 +65,10 @@ B::SourceMap - Find where in the source each operator of the optree came from
 Perl compiles the source into a tree of ops, the optree. An op does not know where it came
 from: only the file and the line of its statement are kept. This module fills the gap for
 operators such as C<&&>, C<==>, C<+>, C<? :> and C<if>.
+
+The operators are the infix ones for arithmetic, strings, comparisons, bits and logic, with their
+assignments such as C<+=> and C<||=>; C<? :>; and the keywords C<if>, C<unless>, C<elsif>, C<while>,
+C<until> and C<for (;;)>. A plain C<=> is not one of them, nor are C<..>, C<=~> and C<,>.
 
 It does not parse Perl. It listens while perl itself does, so new syntax does not break it.
 F<docs/design.md> explains how.
@@ -112,6 +117,10 @@ or that is inside a string or a pattern.
 =item * Code inside a string C<eval> is skipped.
 
 =item * Prefix operators, such as C<!> and C<++>, are not reported yet.
+
+=item * In C<< $x < $y < $z >>, the place of the second operator is unknown.
+
+=item * One recording at a time, for all the threads. What the other threads compile is left out.
 
 =back
 
