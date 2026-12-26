@@ -31,3 +31,4 @@ MYMETA.*
 /B-SourceMap-*
 lib/B/SourceMap.c
 
+cpanfile.snapshot

@@ -52,7 +52,19 @@
       }
    },
    "release_status" : "unstable",
-   "version" : "0.01",
+   "resources" : {
+      "bugtracker" : {
+         "web" : "https://github.com/kfly8/B-SourceMap/issues"
+      },
+      "homepage" : "https://github.com/kfly8/B-SourceMap",
+      "repository" : {
+         "type" : "git",
+         "url" : "https://github.com/kfly8/B-SourceMap.git",
+         "web" : "https://github.com/kfly8/B-SourceMap"
+      }
+   },
+   "version" : "v0.0.1",
+   "x_authority" : "cpan:KFLY",
    "x_serialization_backend" : "JSON::PP version 4.16",
    "x_static_install" : 0
 }

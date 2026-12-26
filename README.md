@@ -1,27 +1,33 @@
-
+[![Actions Status](https://github.com/kfly8/B-SourceMap/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/kfly8/B-SourceMap/actions?workflow=test) [![MetaCPAN Release](https://badge.fury.io/pl/B-SourceMap.svg)](https://metacpan.org/release/B-SourceMap)
 # NAME
 
 B::SourceMap - Find where in the source each operator of the optree came from
 
 # SYNOPSIS
 
-    use B::SourceMap;
+```perl
+use B::SourceMap;
 
-    my $operators = B::SourceMap->record('/path/to/Price.pm', sub { require Price });
+my $operators = B::SourceMap->record('/path/to/Price.pm', sub { require Price });
 
-    for my $operator (@$operators) {
-        next if $operator->{unknown};
-        say "$operator->{op} is $operator->{text} at $operator->{line}:$operator->{column}";
-    }
-    # and is if at 6:13
-    # and is && at 6:24
-    # ge is >= at 6:34
+for my $operator (@$operators) {
+    next if $operator->{unknown};
+    say "$operator->{op} is $operator->{text} at $operator->{line}:$operator->{column}";
+}
+# and is if at 6:13
+# and is && at 6:24
+# ge is >= at 6:34
+```
 
 # DESCRIPTION
 
 Perl compiles the source into a tree of ops, the optree. An op does not know where it came
 from: only the file and the line of its statement are kept. This module fills the gap for
 operators such as `&&`, `==`, `+`, `? :` and `if`.
+
+The operators are the infix ones for arithmetic, strings, comparisons, bits and logic, with their
+assignments such as `+=` and `||=`; `? :`; and the keywords `if`, `unless`, `elsif`, `while`,
+`until` and `for (;;)`. A plain `=` is not one of them, nor are `..`, `=~` and `,`.
 
 It does not parse Perl. It listens while perl itself does, so new syntax does not break it.
 `docs/design.md` explains how.
@@ -30,7 +36,9 @@ It does not parse Perl. It listens while perl itself does, so new syntax does no
 
 ## record
 
-    my $operators = B::SourceMap->record($path, $code);
+```perl
+my $operators = B::SourceMap->record($path, $code);
+```
 
 Runs the code, and returns a reference to an array of the operators compiled meanwhile from the
 files whose path ends with `$path`. The file must not be loaded yet. Each operator is a hash:
@@ -61,6 +69,8 @@ files whose path ends with `$path`. The file must not be loaded yet. Each operat
 - What perl folds away at compile time, such as `60 * 5`, leaves no op.
 - Code inside a string `eval` is skipped.
 - Prefix operators, such as `!` and `++`, are not reported yet.
+- In `$x < $y < $z`, the place of the second operator is unknown.
+- One recording at a time, for all the threads. What the other threads compile is left out.
 
 # LICENSE
 
