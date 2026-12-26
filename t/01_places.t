@@ -95,6 +95,10 @@ subtest 'ways to load a file' => sub {
     is texts($name, sub { do $path }), ['&&'], 'the end of the path';
     is texts(substr($name, 1), sub { do $path }), [], 'not a part of a name';
 
+    my $object = bless { path => $path }, 'Some::Path';
+    { package Some::Path; use overload '""' => sub ($self, @) { $self->{path} } }
+    is texts($object, sub { do $path }), ['&&'], 'an object that is a path';
+
     B::SourceMap->start($name);
     do $path;
     is [map { $_->{text} } B::SourceMap->stop->@*], ['&&'], 'start and stop';

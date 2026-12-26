@@ -7,7 +7,7 @@ use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
 
 sub record ($class, $paths, $code) {
-    $class->start(ref $paths ? @$paths : $paths);
+    $class->start(ref $paths eq 'ARRAY' ? @$paths : $paths);
     my $loaded = eval { $code->(); 1 };
     my $error  = $@;
     my $found  = $class->stop;
@@ -16,7 +16,7 @@ sub record ($class, $paths, $code) {
 }
 
 sub start ($class, @paths) {
-    _start(\@paths);
+    _start([map { "$_" } @paths]);
     return;
 }
 
