@@ -1,6 +1,6 @@
 =pod
 
-What the documentation shows is what the examples print.
+Each example prints one of the paragraphs of the documentation, and nothing else.
 
 =cut
 
@@ -14,12 +14,10 @@ sub read_file ($path) { open my $in, '<', $path or die "$path: $!"; local $/; re
 my $pod = read_file($INC{'B/SourceMap.pm'}) =~ s/^    //gmr;
 
 for my $name (qw(operators mutants with-b)) {
-    my $output = do {
-        open my $out, '-|', $^X, (map { "-I$_" } @INC), "eg/$name.pl" or die $!;
-        local $/;
-        <$out>;
-    };
-    ok length $output && index($pod, $output) >= 0, $name or diag $output;
+    open my $out, '-|', $^X, (map { "-I$_" } @INC), "eg/$name.pl" or die $!;
+    my $output = join '', <$out>;
+    ok close $out, "$name ends well";
+    like $pod, qr/\n\n\Q$output\E\n/, "what $name prints";
 }
 
 my $source = join '', map { /\A[0-9](?:  (.*))?\n/ ? ($1 // '') . "\n" : () } split /^/, $pod;
