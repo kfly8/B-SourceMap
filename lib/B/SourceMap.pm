@@ -120,7 +120,7 @@ or that is inside a string or a pattern.
 
 =item * In C<< $x < $y < $z >>, the place of the second operator is unknown.
 
-=item * One recording at a time, for all the threads. What the other threads compile is left out.
+=item * With threads, only what the current one compiles is recorded.
 
 =back
 

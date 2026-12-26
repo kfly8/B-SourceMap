@@ -26,6 +26,8 @@ subtest 'infix operators' => sub {
     places 'sub { $_[0] << 2 >> $_[1] }',    '>> 1:17', '<< 1:12';
     places 'sub { $_[0] <<= 2 }',            '<<= 1:12';
     places 'sub { $_[0] xor $_[1] }',        'xor 1:12';
+    places 'sub { $_[0] ^^ $_[1] }',         '^^ 1:12' if $] >= 5.040;
+    places 'sub { $_[0] ^^= $_[1] }',        '^^= 1:12' if $] >= 5.042;
     places 'use feature "isa"; sub { $_[0] isa Some::Class }', 'isa 1:31';
     places 'use feature "bitwise"; sub { $_[0] |. $_[1] }', '|. 1:35';
 };

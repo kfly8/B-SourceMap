@@ -57,26 +57,30 @@ typedef struct {
 
 enum { NO_TOKEN = -1, AMBIGUOUS = -2, IN_QUOTE = -3 };
 
-static bool active;
-#ifdef USE_ITHREADS
-/* Everything here belongs to the thread that records: the hooks see the others as well. */
-static PerlInterpreter *recorder;
-#define IS_RECORDER (aTHX == recorder)
+/* The hooks are called in all the threads, even in one that is older than this module: each has
+ * its own recording, which starts as zeros. */
+#ifndef USE_ITHREADS
+#  define PER_THREAD
+#elif defined(PERL_THREAD_LOCAL)
+#  define PER_THREAD PERL_THREAD_LOCAL
 #else
-#define IS_RECORDER TRUE
+#  define PER_THREAD __thread
 #endif
-static bool hooked;
-static char *file_filter; /* what the names of the files end with */
-static unit_t *units;
-static U32 unit_count;
-static entry_t *entries;
-static UV entry_size, entry_count;
-static AV *results;
-static const OP *reported;
+
+static PER_THREAD struct {
+    bool     active;
+    SV      *file_filter;   /* what the names of the files end with */
+    unit_t  *units;
+    U32      unit_count;
+    entry_t *entries;
+    UV       entry_size;
+    UV       entry_count;
+    AV      *results;
+} recording;
+
 static Perl_check_t previous_check[MAXO];
 static Perl_keyword_plugin_t previous_keyword_plugin;
 static Perl_infix_plugin_t previous_infix_plugin;
-static peep_t previous_peep;
 
 /* ---- Tables ---- */
 
@@ -121,7 +125,7 @@ static const char *texts_of(U16 type) {
         case OP_SBIT_XOR:                     return " ^. ^.= ";
         case OP_LEFT_SHIFT:                   return " << <<= ";
         case OP_RIGHT_SHIFT:                  return " >> >>= ";
-        case OP_XOR:                          return " xor ^^ ";
+        case OP_XOR:                          return " xor ^^ ^^= ";
         case OP_ISA:                          return " isa ";
         /* Perl turns !A && B into A || B, so the token cannot be told from the op. */
         case OP_AND: case OP_OR:              return " && || and or ";
@@ -185,21 +189,20 @@ static unit_t *current_unit(pTHX) {
     STRLEN length, name_length;
     const char *wanted;
     U32 i;
-    if (!active || !IS_RECORDER || !PL_parser || PL_curcop != &PL_compiling) return NULL;
+    if (!recording.active || !PL_parser || PL_curcop != &PL_compiling) return NULL;
     /* A string eval may claim any file and line with #line, but its text is not there. */
     if (cxstack_ix >= 0 && CxREALEVAL(CX_CUR())) return NULL;
     name = CopFILE(&PL_compiling);
     if (!name) return NULL;
-    for (i = unit_count; i-- > 0;) if (units[i].parser == PL_parser && strEQ(units[i].name, name)) return &units[i];
-    wanted = file_filter;
-    length = strlen(wanted);
+    for (i = recording.unit_count; i-- > 0;) if (recording.units[i].parser == PL_parser && strEQ(recording.units[i].name, name)) return &recording.units[i];
+    wanted = SvPV(recording.file_filter, length);
     name_length = strlen(name);
     if (name_length < length || memNE(name + name_length - length, wanted, length)) return NULL;
-    Renew(units, unit_count + 1, unit_t);
-    Zero(&units[unit_count], 1, unit_t);
-    units[unit_count].name = savepv(name);
-    units[unit_count].parser = PL_parser;
-    return &units[unit_count++];
+    Renew(recording.units, recording.unit_count + 1, unit_t);
+    Zero(&recording.units[recording.unit_count], 1, unit_t);
+    recording.units[recording.unit_count].name = savepv(name);
+    recording.units[recording.unit_count].parser = PL_parser;
+    return &recording.units[recording.unit_count++];
 }
 
 /* Inside a quote the lexer reads a copy of the text, whose places mean nothing here. */
@@ -277,22 +280,22 @@ static STRLEN on_infix(pTHX_ char *run, STRLEN length, struct Perl_custom_infix 
 /* ---- Ops ---- */
 
 static entry_t *entry_of(const OP *op) {
-    UV i = (UV)(((PTR2UV(op) >> 3) * UINT64_C(11400714819323198485)) >> 32) & (entry_size - 1);
-    while (entries[i].op && entries[i].op != op) i = (i + 1) & (entry_size - 1);
-    return &entries[i];
+    UV i = (UV)(((PTR2UV(op) >> 3) * UINT64_C(11400714819323198485)) >> 32) & (recording.entry_size - 1);
+    while (recording.entries[i].op && recording.entries[i].op != op) i = (i + 1) & (recording.entry_size - 1);
+    return &recording.entries[i];
 }
 
 static entry_t *remember(const OP *op) {
     entry_t *entry;
-    if (entry_count * 2 >= entry_size) {
-        entry_t *old = entries; UV old_size = entry_size, i;
-        entry_size = entry_size ? entry_size * 2 : 4096;
-        Newxz(entries, entry_size, entry_t);
+    if (recording.entry_count * 2 >= recording.entry_size) {
+        entry_t *old = recording.entries; UV old_size = recording.entry_size, i;
+        recording.entry_size *= 2;
+        Newxz(recording.entries, recording.entry_size, entry_t);
         for (i = 0; i < old_size; i++) if (old[i].op) *entry_of(old[i].op) = old[i];
         Safefree(old);
     }
     entry = entry_of(op);
-    if (!entry->op) { entry->op = op; entry_count++; }
+    if (!entry->op) { entry->op = op; recording.entry_count++; }
     return entry;
 }
 
@@ -404,10 +407,10 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
         result = newHV();
         (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
         (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
-        /* The nearest operator around this one, as an index of the results. */
+        /* The nearest operator around this one, as an index of the recording.results. */
         if (parent >= 0) (void)hv_stores(result, "parent", newSViv(parent));
-        av_push(results, newRV_noinc((SV *)result));
-        parent = av_top_index(results);
+        av_push(recording.results, newRV_noinc((SV *)result));
+        parent = av_top_index(recording.results);
     }
     if (written) whole = report(aTHX_ written, unit, parent);
     else if (op->op_flags & OPf_KIDS) {
@@ -426,7 +429,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     if (op->op_type == OP_SUBST && cPMOPx(op)->op_pmreplrootu.op_pmreplroot) (void)report(aTHX_ cPMOPx(op)->op_pmreplrootu.op_pmreplroot, unit, parent);
     /* An op made of others is made late, when the lexer has already read on: only the others count. */
     if (!whole.known && mine && !is_added(op)) { whole.known = TRUE; whole.quoted = entry->quoted; whole.first = whole.last = entry->at; }
-    if (wanted) describe(aTHX_ result, &units[unit], find_token(op, &units[unit], operands[0], operands[1], mine && entry->quoted), whole);
+    if (wanted) describe(aTHX_ result, &recording.units[unit], find_token(op, &recording.units[unit], operands[0], operands[1], mine && entry->quoted), whole);
     return whole;
 }
 
@@ -450,7 +453,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
     entry_t *entry;
     U32 unit_index; place_t now; bool quoted;
     if (!unit) return previous_check[type](aTHX_ op);
-    unit_index = unit - units;
+    unit_index = unit - recording.units;
     quoted = in_quote(aTHX);
     /* What is made from a quote belongs to the last place seen outside of it. */
     if (quoted) now = unit->last_seen;
@@ -469,8 +472,8 @@ static OP *on_check(pTHX_ OP *op, int type) {
     checked = previous_check[type](aTHX_ op);
     if (checked && checked != op) { entry = remember(checked); entry->unit = unit_index; entry->quoted = quoted; entry->at = now; }
     /* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
-    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) { (void)report(aTHX_ checked, unit_index, -1); reported = checked; }
-    if (type == OP_LEAVEEVAL) units[unit_index].parser = NULL;
+    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, unit_index, -1);
+    if (type == OP_LEAVEEVAL) recording.units[unit_index].parser = NULL;
     return checked;
 }
 
@@ -490,58 +493,38 @@ EACH_TYPE(DEFINE_CHECK)
 static const Perl_check_t check_of_type[] = { EACH_TYPE(NAME_CHECK) };
 STATIC_ASSERT_DECL(C_ARRAY_LENGTH(check_of_type) >= MAXO);
 
-/* The main program has no op that closes it, so it is seen here only. */
-static void on_peep(pTHX_ OP *start) {
-    const unit_t *unit = current_unit(aTHX);
-    if (start && unit) {
-        const OP *root = start, *up;
-        while ((up = op_parent((OP *)root))) root = up;
-        if (root != reported && root->op_type == OP_LEAVE) (void)report(aTHX_ root, unit - units, -1);
-    }
-    previous_peep(aTHX_ start);
-}
-
 MODULE = B::SourceMap  PACKAGE = B::SourceMap
 
 PROTOTYPES: DISABLE
 
 void
-_start(const char *suffix)
+_start(SV *suffix)
   PREINIT:
-    bool busy;
+    int i;
   CODE:
-    OP_CHECK_MUTEX_LOCK;
-    busy = active;
-#ifdef USE_ITHREADS
-    if (!busy) recorder = aTHX;
-#endif
-    active = TRUE;
-    OP_CHECK_MUTEX_UNLOCK;
-    if (busy) croak("B::SourceMap is already recording");
-    if (!hooked) {
-        int i;
-        for (i = 0; i < MAXO; i++) if (!must_stay_unhooked(i)) wrap_op_checker(i, check_of_type[i], &previous_check[i]);
-        previous_peep = PL_peepp; PL_peepp = on_peep;
-        wrap_keyword_plugin(on_word, &previous_keyword_plugin);
-        wrap_infix_plugin(on_infix, &previous_infix_plugin);
-    }
-    hooked = TRUE;
-    file_filter = savesharedpv(suffix);
-    results = newAV();
-    if (!entries) { entry_size = 4096; Newxz(entries, entry_size, entry_t); }
+    if (recording.active) croak("B::SourceMap is already recording");
+    /* These do nothing the second time */
+    for (i = 0; i < MAXO; i++) if (!must_stay_unhooked(i)) wrap_op_checker(i, check_of_type[i], &previous_check[i]);
+    wrap_keyword_plugin(on_word, &previous_keyword_plugin);
+    wrap_infix_plugin(on_infix, &previous_infix_plugin);
+    recording.file_filter = newSVsv(suffix);
+    recording.results = newAV();
+    recording.entry_size = 4096; Newxz(recording.entries, recording.entry_size, entry_t);
+    recording.active = TRUE;
 
 SV *
 _stop()
-  CODE:
+  PREINIT:
     U32 i;
-    if (!active || !IS_RECORDER) croak("B::SourceMap is not recording");
-    for (i = 0; i < unit_count; i++) { Safefree(units[i].name); Safefree(units[i].tokens); }
-    Safefree(units); units = NULL; unit_count = 0;
-    Safefree(entries); entries = NULL; entry_size = entry_count = 0;
-    RETVAL = newRV_noinc((SV *)results);
-    results = NULL;
-    PerlMemShared_free(file_filter); file_filter = NULL;
-    active = FALSE;
+  CODE:
+    if (!recording.active) croak("B::SourceMap is not recording");
+    recording.active = FALSE;
+    for (i = 0; i < recording.unit_count; i++) { Safefree(recording.units[i].name); Safefree(recording.units[i].tokens); }
+    Safefree(recording.units); recording.units = NULL; recording.unit_count = 0;
+    Safefree(recording.entries); recording.entries = NULL; recording.entry_size = recording.entry_count = 0;
+    SvREFCNT_dec(recording.file_filter); recording.file_filter = NULL;
+    RETVAL = newRV_noinc((SV *)recording.results);
+    recording.results = NULL;
   OUTPUT:
     RETVAL
 
@@ -550,8 +533,8 @@ _tokens()
   CODE:
     AV *list = newAV();
     U32 i; Size_t j;
-    for (i = 0; i < unit_count; i++) for (j = 0; j < units[i].count; j++) {
-        const token_t *token = &units[i].tokens[j];
+    for (i = 0; i < recording.unit_count; i++) for (j = 0; j < recording.units[i].count; j++) {
+        const token_t *token = &recording.units[i].tokens[j];
         av_push(list, newSVpvf("%" UVuf ":%" UVuf " %s%s", (UV)PLACE_LINE(token->start), (UV)PLACE_COLUMN(token->start), token->text, token->is_word ? "" : token->is_infix ? " (infix)" : " (prefix)"));
     }
     RETVAL = newRV_noinc((SV *)list);

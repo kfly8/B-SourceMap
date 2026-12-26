@@ -70,7 +70,7 @@ files whose path ends with `$path`. The file must not be loaded yet. Each operat
 - Code inside a string `eval` is skipped.
 - Prefix operators, such as `!` and `++`, are not reported yet.
 - In `$x < $y < $z`, the place of the second operator is unknown.
-- One recording at a time, for all the threads. What the other threads compile is left out.
+- With threads, only what the current one compiles is recorded.
 
 # LICENSE
 

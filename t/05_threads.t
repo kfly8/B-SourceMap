@@ -14,18 +14,16 @@ my sub count ($path, $code = sub { do $path }) { return scalar B::SourceMap->rec
 is count($paths[0]), 2, 'recorded in the first thread';
 is threads->create(sub { count($paths[0]) })->join, 2, 'recorded in another thread';
 
-my $error;
-my $count = count($paths[1], sub {
+my $inside;
+my $outside = count($paths[1], sub {
     do $paths[1];
-    $error = threads->create(sub {
-        do $paths[1];
-        eval { count($paths[2]) };
-        return $@;
-    })->join;
+    # The same file, once left out and once recorded by the thread itself
+    $inside = threads->create(sub { do $paths[1]; return count($paths[1]) + count($paths[2]) })->join;
 });
-is $count, 2, 'what the other thread compiles is left out';
-like $error, qr/already recording/, 'one recording at a time';
+is $outside, 2, 'what the other thread compiles is left out';
+is $inside, 4, 'the other thread records at the same time';
 
-is count($paths[2]), 2, 'recorded in the first thread again';
+my @threads = map { my $path = $_; threads->create(sub { return map { count($path) } 1 .. 50 }) } @paths;
+is [map { $_->join } @threads], [(2) x 150], 'several threads at once';
 
 done_testing;
