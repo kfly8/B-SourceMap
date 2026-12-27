@@ -64,7 +64,8 @@ sub _trimmed ($places, $is_sure, $lines) {
     my ($line, $column, $first_line, $first_column, $gap_line, $gap_column, $last_line, $last_column, $end_line, $end_column, $is_after_name) = @$places;
     ($line, $column) = (1, 0) if !$line;
     if ($is_after_name) {
-        substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*)/ or return;
+        # Or after the "=" of a default in a signature
+        substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*|(?:\/\/|\|\|)?=)/ or return;
         $column += length $1;
     }
     my $in_pod;
@@ -268,7 +269,11 @@ C<require__before> hook of L<perlvar/%{^HOOK}>.
 
 =item * Prefix operators, such as C<!> and C<++>, are not reported yet.
 
+=item * Operators that a module adds, as with L<XS::Parse::Infix>, are not reported. The ones of Perl next to them are.
+
 =item * In C<< $x < $y < $z >>, the place of the second operator is unknown.
+
+=item * In C<< field $x :param //= 1 >> of a C<class>, the place of C<//=> is unknown.
 
 =item * With threads, only what the current one compiles is recorded.
 

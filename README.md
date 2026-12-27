@@ -149,7 +149,9 @@ The two halves of `record`, for when the code that loads the files is not yours 
 - What perl folds away at compile time, such as `60 * 5`, leaves no op.
 - Code inside a string `eval` is skipped.
 - Prefix operators, such as `!` and `++`, are not reported yet.
+- Operators that a module adds, as with [XS::Parse::Infix](https://metacpan.org/pod/XS%3A%3AParse%3A%3AInfix), are not reported. The ones of Perl next to them are.
 - In `$x < $y < $z`, the place of the second operator is unknown.
+- In `field $x :param //= 1` of a `class`, the place of `//=` is unknown.
 - With threads, only what the current one compiles is recorded.
 
 # LICENSE
