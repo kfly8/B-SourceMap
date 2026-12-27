@@ -107,6 +107,7 @@ subtest 'operators with their operands' => sub {
     is condition_at("$START h { 1 } if (\$x) || \$y; }", length "$START h { 1 } "), '($x) || $y', 'if after such a block';
     expression '', 'first { 1 } or $x <<<or>>> $y',   ' if $x';
     expression '', 'first { 1 } || $x <<<||>>> $y',   '';
+    expression '', "first { \$x } $_ <<<?>>> 1 : 2", '' for '=~ /abc/', '!~ /abc/', '>> 2', '.. $y', '== 1', '. "a$x"', 'eq "a"', '^ $y', '|| $y', '>= 2';
     expression '', 'first { 1 } @l or $x <<<or>>> $y', '';
     expression 'first { $_ } ', '$x <<<&&>>> $y',               ' or 1';
     expression "\$x; $_ ", '$x <<<or>>> $y', '' for 'if ($x) { 1 }', 'if ($x) { 1 } else { 2 }', '{ 1 }', '{ { 1 } }', 'sub n { 1 }', 'BEGIN { 1 }', 'L: { 1 }', 'package Foo { 1 }', 'for (1) { 1 } continue { 2 }';

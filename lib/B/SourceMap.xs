@@ -348,7 +348,9 @@ static void settle_quote(pTHX_ unit_t *unit) {
 static bool starts_statement(const token_t *tokens, Size_t i) {
     const U32 depth = tokens[i].depth;
     int open = 1;
-    if (!tokens[i].is_first || listed(" or and xor cmp eq ne lt gt le ge isa x || && ^^ ? == != > >= | ^ . = ", tokens[i].text)) return FALSE;
+    if (!tokens[i].is_first) return FALSE;
+    if (tokens[i].is_word && listed(" or and xor cmp eq ne lt gt le ge isa x ", tokens[i].text)) return FALSE;
+    if (!tokens[i].is_word && tokens[i].is_infix && !listed(" $ @ % & * ! \\ ~ + - ++ -- < << / // ( [ { ; ", tokens[i].text)) return FALSE;
     if (!i || *tokens[i - 1].text != '}') return TRUE;
     for (i--; open && i > 0;) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
     if (open || !i || listed(" ; : { } ", tokens[i - 1].text)) return TRUE;
