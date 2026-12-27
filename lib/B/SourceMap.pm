@@ -63,7 +63,8 @@ sub _trimmed ($text, $places, $lines) {
         $in_pod = 0 if $in_pod && $rest =~ /\A=cut\b/;
         ($line, $column) = ($line + 1, 0);
     }
-    # Something in front that the lexer has not told of, such as CORE::die
+    # The lexer does not tell of CORE::die. When it is in front of the first token, it could be a part of
+    # the condition. When it is not, the token before it could be none.
     return if $text ne '?' ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
 
     my $before = substr $lines->[ $end_line - 1 ] // return, 0, $end_column;
@@ -76,6 +77,7 @@ sub _trimmed ($text, $places, $lines) {
     return if $is_earlier && $before =~ /#|\A=cut\b/;
     $end_column = length($before =~ s/\s+\z//r);
     return if $line == $end_line && $column >= $end_column;
+    return if $text eq '?' && grep { /\bCORE::/ } $lines->@[$line - 1 .. $end_line - 1];
     return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
 }
 

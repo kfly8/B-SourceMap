@@ -119,7 +119,12 @@ sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
     return 'other ops with parentheses' if ${ (compile($file, with("+($text)"), 1))[0] // \"" } ne $ops;
     # while (<$fh>) means something else than while (0 | <$fh>)
     return if $text =~ /\A<[^<>]*>\z/;
-    return inserted($before, [compile($file, with("+($TERM ($text))"))], $index, 'bit_or');
+    my @after = compile($file, with("+($TERM ($text))"));
+    return 'does not compile the same' if @after != @$before + 1;
+    my ($new) = splice @after, $index + 1, 1;
+    return 'not all of the condition' if kind($new) ne 'bit_or' || ($new->{parent} // -1) != $index;
+    return 'changed elsewhere' if grep { kind($before->[$_]) ne kind($after[$_]) } 0 .. $#$before;
+    return;
 }
 
 # The names of all the ops of all the subs of a file

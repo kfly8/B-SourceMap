@@ -63,7 +63,8 @@ subtest 'keywords' => sub {
 };
 
 subtest 'not when it is not sure' => sub {
-    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'sort g $x ? @l : 1', "return \$x # or not\n ? 1 : 2";
+    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x # or not\n ? 1 : 2";
+    is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }";
     is condition_at("$START \$x && \$y }", length("$START \$x ")), undef, 'nor for the other operators';
 };
 

@@ -70,7 +70,9 @@ in between. A pair of brackets counts as one token.
 - `if (...) { ... } $x ? 1 : 2`: the parser first looks at the `$` to know that no `else` follows, and the
   `if` still is in the stack. `PL_parser->expect` tells that a statement starts there.
 - When the text between the token before and the first one is not empty, there is something that no hook has told
-  of, such as `CORE::die`. Then the answer is that the condition is not known.
+  of, such as `CORE::die`. Then the answer is that the condition is not known. It is the same for a line with
+  `CORE::` in the condition, as in `return CORE::length($x) ? 1 : 2`: the height of `return` is not known there.
+- Nor is it known with a here-document in between, as nothing can be written behind its last line.
 
 ## A last check
 

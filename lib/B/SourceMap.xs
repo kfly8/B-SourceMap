@@ -529,6 +529,16 @@ static range_t condition_of(const unit_t *unit, SSize_t token, range_t of_questi
     return found;
 }
 
+/* The lines below a <<HERE belong to it, and nothing can be added to the last of them. */
+static bool has_here_document(const unit_t *unit, range_t range) {
+    const U32 last_line = PLACE_LINE(range.before);
+    Size_t i;
+    for (i = token_from(unit, PLACE(PLACE_LINE(range.after), 0)); i < unit->count && PLACE_LINE(unit->tokens[i].start) < last_line; i++) {
+        if (strEQ(unit->tokens[i].text, "<<")) return TRUE;
+    }
+    return FALSE;
+}
+
 static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_t whole, range_t condition) {
     (void)hv_stores(result, "file", newSVpv(unit->name, 0));
     if (token >= 0) {
@@ -537,7 +547,7 @@ static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_
         (void)hv_stores(result, "line", newSVuv(PLACE_LINE(found->start)));
         (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(found->start)));
         condition = condition_of(unit, token, condition);
-        if (condition.known) {
+        if (condition.known && !has_here_document(unit, condition)) {
             AV *places = newAV();
             const place_t all[] = { condition.after, condition.first, condition.before };
             int i;
