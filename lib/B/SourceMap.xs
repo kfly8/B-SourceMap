@@ -534,7 +534,7 @@ static bool has_here_document(const unit_t *unit, range_t range) {
     const U32 last_line = PLACE_LINE(range.before);
     Size_t i;
     for (i = token_from(unit, PLACE(PLACE_LINE(range.after), 0)); i < unit->count && PLACE_LINE(unit->tokens[i].start) < last_line; i++) {
-        if (strEQ(unit->tokens[i].text, "<<")) return TRUE;
+        if (strEQ(unit->tokens[i].text, "<<") && !unit->tokens[i].is_infix) return TRUE;
     }
     return FALSE;
 }

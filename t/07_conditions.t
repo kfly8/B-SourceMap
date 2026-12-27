@@ -64,8 +64,17 @@ subtest 'keywords' => sub {
 
 subtest 'not when it is not sure' => sub {
     is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x # or not\n ? 1 : 2";
-    is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }";
+    is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }", "f <<A if \$x\na\nA\n}";
+    is condition_at("$START if (\$x << 2\n) { 1 } }", length("$START ")), '$x << 2', 'though it is not a here-document';
     is condition_at("$START \$x && \$y }", length("$START \$x ")), undef, 'nor for the other operators';
+};
+
+subtest 'at the end of a file, where Perl adds a ";"' => sub {
+    my $path = write_module('');
+    open my $out, '>', $path or die $!;
+    print $out "sub { 2 if \$_[0] }; 1 if \$path # comment";
+    close $out;
+    is B::SourceMap->record($path, sub { no strict; do $path }), [hash { field text => 'if'; field condition => T(); etc }, hash { field text => 'if'; field condition => DNE(); etc }];
 };
 
 done_testing;

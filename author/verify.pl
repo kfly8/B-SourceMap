@@ -124,22 +124,27 @@ sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
     my ($new) = splice @after, $index + 1, 1;
     return 'not all of the condition' if kind($new) ne 'bit_or' || ($new->{parent} // -1) != $index;
     return 'changed elsewhere' if grep { kind($before->[$_]) ne kind($after[$_]) } 0 .. $#$before;
+    # The others, such as "defined", are not operators here. This only sees the code of a sub.
+    my $count = sub ($ops) { return scalar(() = $ops =~ /\b(?:and|or|cond_expr|lineseq)>n?bit_or\b/g) };
+    my $changed = ${ (compile($file, with("+($TERM ($text))"), 1))[0] // \"" };
+    return 'the operand of another op' if $changed =~ tr/ // != $ops =~ tr/ // && $count->($changed) != $count->($ops) + 1;
     return;
 }
 
-# The names of all the ops of all the subs of a file
+# The names of all the ops of all the subs of a file, each behind the one of the op around it
 sub all_ops ($file) {
     require B;
     my (%seen, @names);
-    my sub walk ($op) {
+    my sub walk ($op, $parent) {
         return if !$$op;
-        push @names, $op->name;
-        if ($op->flags & B::OPf_KIDS()) { for (my $kid = $op->first; $$kid; $kid = $kid->sibling) { __SUB__->($kid) } }
+        push @names, $parent . '>' . $op->name;
+        $parent = $op->name if $op->name ne 'null';
+        if ($op->flags & B::OPf_KIDS()) { for (my $kid = $op->first; $$kid; $kid = $kid->sibling) { __SUB__->($kid, $parent) } }
     }
     my sub add ($cv) {
         return if $seen{$$cv}++ || ref $cv ne 'B::CV' || !$cv->can('FILE') || ($cv->FILE // '') !~ /\Q$file\E\z/;
         push @names, 'sub';
-        walk($cv->ROOT) if ${ $cv->ROOT };
+        walk($cv->ROOT, '') if ${ $cv->ROOT };
         my $pads = $cv->PADLIST;
         return if ref $pads ne 'B::PADLIST' || !$pads->MAX;
         __SUB__->($_) for grep { ref eq 'B::CV' } ($pads->ARRAY)[1]->ARRAY;

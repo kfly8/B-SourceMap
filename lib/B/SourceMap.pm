@@ -67,7 +67,10 @@ sub _trimmed ($text, $places, $lines) {
     # the condition. When it is not, the token before it could be none.
     return if $text ne '?' ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
 
-    my $before = substr $lines->[ $end_line - 1 ] // return, 0, $end_column;
+    # Perl adds a ";" at the end of a file
+    my $before = $lines->[ $end_line - 1 ] // return;
+    return if substr($before, $end_column) !~ /\A[?;)\]}]/;
+    $before = substr $before, 0, $end_column;
     my $is_earlier;
     while ($before !~ /\S/) {
         return if --$end_line < $line;
