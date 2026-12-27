@@ -3,6 +3,7 @@ Revision history for Perl extension B-SourceMap
 {{$NEXT}}
 
     - Tell where the condition of ? :, if, unless, elsif, while, until and for (;;) is
+    - Tell where an infix operator with its operands is
 
 v0.0.1 2026-12-26T12:59:54Z
 
