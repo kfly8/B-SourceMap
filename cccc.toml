@@ -2,5 +2,6 @@
 # unless a comment before the function allows it: see author/complexity.pl.
 max-cognitive = 15
 
+# Of an .xs file, only the C code before the MODULE line is measured
 [ext]
 c = ["c", "h", "xs"]
