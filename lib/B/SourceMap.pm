@@ -61,7 +61,7 @@ my $SIMPLE_TOKEN = qr/[)\]}]|[\$\@%&]\w+(?:::\w+)*|(?!(?:q[qrwx]?|[msy]|tr)\b)\w
 # The place of a condition or an expression, which is all there is between two others, without the space and the comments
 # around it. Returns nothing when this is not sure.
 sub _trimmed ($places, $is_sure, $lines) {
-    my ($line, $column, $first_line, $first_column, $last_line, $last_column, $end_line, $end_column, $is_after_name) = @$places;
+    my ($line, $column, $first_line, $first_column, $gap_line, $gap_column, $last_line, $last_column, $end_line, $end_column, $is_after_name) = @$places;
     ($line, $column) = (1, 0) if !$line;
     if ($is_after_name) {
         substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*)/ or return;
@@ -90,6 +90,7 @@ sub _trimmed ($places, $is_sure, $lines) {
         if (grep { /#|\A=[a-zA-Z]/ } @between) {
             # A comment, or a part of the last token?
             return if grep { /\bCORE::/ } @between;
+            return if $gap_line != $last_line || substr($lines->[ $last_line - 1 ], $gap_column, $last_column - $gap_column) =~ /\S/;
             $before   = $between[0] =~ /\A(\s*$SIMPLE_TOKEN)\s*(?:#.*)?$/ ? $1 : return;
             $end_line = $last_line;
         }

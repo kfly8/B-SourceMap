@@ -77,7 +77,7 @@ subtest 'keywords' => sub {
 
 subtest 'not when it is not sure' => sub {
     is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x && q(a # b) # or not\n ? 1 : 2", "return \$x && q#abc#\n ? 1 : 2", "return \$x && defined # or\n CORE::time\n ? 1 : 2";
-    is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }", "f <<A if \$x\na\nA\n}", "if (\$x && q#abc#\n) { 1 } }";
+    is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }", "f <<A if \$x\na\nA\n}", "if (\$x && q#abc#\n) { 1 } }", "if (\$x && \"a\nb#c\"\n) { 1 } }", "if (\$x && 'a\nb::c #'\n) { 1 } }", "if (\$x && '\n1#'\n) { 1 } }";
     is condition_at("$START if ($_\n\n ) { 1 } }", length("$START ")), $_, s/\n/\\n/r . ', and the end of the line' for '$x << 2', '$x > 1.5', '$x++', '$x =~ /foo/', '$h{q}', "f(\n1)";
     is condition_at("$START if ($_ # it's\n\n# :)\n) { 1 } }", length("$START ")), $_, "$_, and a comment" for '$x', '$x > 1.5', 'f($x)', '$h{q}', '$x eq "a"', '$My::f', '$q';
     is source_at('expression', "$START return 0 $_ \$x; }", length "$START return 0 "), undef, "nor is $_ an operator" for qw(if unless while until);
@@ -97,6 +97,7 @@ subtest 'operators with their operands' => sub {
         my $got = source_at('expression', "$START return \$x * \$y$after; }", length "$START return \$x ");
         ok !defined $got || $got eq '$x * $y', "nothing wrong in front of$after" or diag $got;
     }
+    is condition_at("$START return \$x ? 1 : 2 CORE::if \$y; }", length "$START return \$x "), '$x', 'the condition does not depend on what follows';
     expression 'if ($x) { 1 } ', '.5 <<<+>>> $x',             '';
     expression '',       '$x = 1 <<<and>>> g $x, 1',  ' or $y';
     expression '',       '$x <<<||=>>> $y && 1',      ' if $y';

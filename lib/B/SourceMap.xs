@@ -43,6 +43,7 @@ typedef struct {
 typedef struct {
     range_t range;
     place_t operator;
+    bool    has_end;
 } expression_t;
 
 /* One run of the parser over one file. A file that carries others inside, as App::FatPacker
@@ -358,13 +359,14 @@ static bool starts_statement(const token_t *tokens, Size_t i) {
 static expression_t expression_now(pTHX_ const unit_t *unit) {
     const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
     const token_t *tokens = unit->tokens;
-    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0 };
+    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
     Size_t start = unit->count, i, operator;
-    /* The parser holds the token after the expression. Only the end of a string eval is none. */
-    if (!start || tokens[start - 1].depth || PL_parser->yychar == NO_LOOKAHEAD) return found;
-    /* The hooks do not tell of CORE::if, nor of the x of x3. */
-    if (tokens[start - 1].start < place_of(aTHX_ PL_parser->oldbufptr)) return found;
-    found.range.before = tokens[--start].start;
+    /* The parser holds the token after the expression, but not at the end of a string eval. The hooks do not tell of
+     * CORE::if, nor of the x of x3. */
+    if (start && !tokens[start - 1].depth) {
+        found.range.before = tokens[--start].start;
+        found.has_end = PL_parser->yychar != NO_LOOKAHEAD && found.range.before >= place_of(aTHX_ PL_parser->oldbufptr);
+    }
     while (start && tokens[start - 1].depth > depth + 1) start--;
     if (!start || tokens[start - 1].depth != depth + 1) return found;
     operator = --start;
@@ -580,12 +582,14 @@ static bool has_here_document(const unit_t *unit, range_t range) {
 static void store_range(pTHX_ HV *result, const char *name, const unit_t *unit, range_t range) {
     const Size_t end = range.known ? token_from(unit, range.before) : 0;
     const place_t last = end ? unit->tokens[end - 1].start : 0;
-    const place_t places[] = { range.after, range.first, last, range.before };
+    /* The place of a value is a guess, that is wrong for a string of several lines. */
+    const place_t gap = end > 1 && unit->tokens[end - 1].is_value ? unit->tokens[end - 2].end : last;
+    const place_t places[] = { range.after, range.first, gap, last, range.before };
     AV *list;
     int i;
     if (!range.known || last < range.after || has_here_document(unit, range)) return;
     list = newAV();
-    for (i = 0; i < 4; i++) { av_push(list, newSVuv(PLACE_LINE(places[i]))); av_push(list, newSVuv(PLACE_COLUMN(places[i]))); }
+    for (i = 0; i < 5; i++) { av_push(list, newSVuv(PLACE_LINE(places[i]))); av_push(list, newSVuv(PLACE_COLUMN(places[i]))); }
     av_push(list, newSVuv(range.after_name));
     (void)hv_store(result, name, strlen(name), newRV_noinc((SV *)list), 0);
 }
@@ -600,7 +604,7 @@ static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_
         /* The parser also puts STATEMENT if CONDITION together from three. */
         if (expression.operator != found->start || has_condition(found)) expression.range.known = FALSE;
         store_range(aTHX_ result, "condition", unit, condition_of(unit, token, expression));
-        store_range(aTHX_ result, "expression", unit, expression.range);
+        if (expression.has_end) store_range(aTHX_ result, "expression", unit, expression.range);
         return;
     }
     (void)hv_stores(result, "unknown", newSVpv(token == AMBIGUOUS ? "ambiguous" : token == IN_QUOTE ? "in a quote" : "no token", 0));
@@ -612,7 +616,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0 };
     reach_t whole = nothing, operands[2] = { nothing, nothing };
     const entry_t *entry = entry_of(op);
-    const expression_t none = { { FALSE, FALSE, 0, 0, 0 }, 0 };
+    const expression_t none = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
     const bool mine = entry->op && entry->unit == unit;
     const bool wanted = texts_of(op->op_type) && !is_implicit(op);
     const OP *written = without_implicit_topic(aTHX_ op);
@@ -666,7 +670,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
     OP *checked;
     entry_t *entry;
     U32 unit_index; place_t now; bool quoted;
-    expression_t expression = { { FALSE, FALSE, 0, 0, 0 }, 0 };
+    expression_t expression = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
     if (!unit) return previous_check[type](aTHX_ op);
     unit_index = unit - recording.units;
     quoted = in_quote(aTHX);
