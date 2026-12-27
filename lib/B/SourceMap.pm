@@ -80,7 +80,9 @@ sub _trimmed ($text, $places, $lines) {
     return if $is_earlier && $before =~ /#|\A=cut\b/;
     $end_column = length($before =~ s/\s+\z//r);
     return if $line == $end_line && $column >= $end_column;
-    return if $text eq '?' && grep { /\bCORE::/ } $lines->@[$line - 1 .. $end_line - 1];
+    my @inside = $lines->@[$line - 1 .. $end_line - 1];
+    substr($inside[-1], $end_column) = '';
+    return if $text eq '?' && substr(join('', @inside), $column) =~ /\bCORE::/;
     return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
 }
 

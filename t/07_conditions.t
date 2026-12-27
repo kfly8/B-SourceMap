@@ -59,6 +59,7 @@ subtest 'keywords' => sub {
     condition 'if ($y) { 2 } elsif (',       '$x && $y',          ') { 3 }',       'elsif';
     condition 'for (my $i = f(";"); ',       '$i < 3',            '; $i++) { 1 }', 'for';
     condition 'while (',                     'my $z = shift @l',  ') { 1 }',       'while';
+    condition 'return ',                     '$x',                ' ? 1 : CORE::length($y)', '?';
     condition 'if (',                        'CORE::length($x)',  ') { 1 }',       'if';
 };
 
