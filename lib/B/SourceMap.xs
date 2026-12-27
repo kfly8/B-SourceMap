@@ -362,6 +362,8 @@ static expression_t expression_now(pTHX_ const unit_t *unit) {
     Size_t start = unit->count, i, operator;
     /* The parser holds the token after the expression. Only the end of a string eval is none. */
     if (!start || tokens[start - 1].depth || PL_parser->yychar == NO_LOOKAHEAD) return found;
+    /* The hooks do not tell of CORE::if, nor of the x of x3. */
+    if (tokens[start - 1].start < place_of(aTHX_ PL_parser->oldbufptr)) return found;
     found.range.before = tokens[--start].start;
     while (start && tokens[start - 1].depth > depth + 1) start--;
     if (!start || tokens[start - 1].depth != depth + 1) return found;
@@ -417,6 +419,8 @@ static STRLEN on_infix(pTHX_ char *run, STRLEN length, struct Perl_custom_infix 
         settle(aTHX_ unit, place_of(aTHX_ at));
         /* (0) x3 is an operator and a number, though it looks like a word. */
         if (is_pod) NOOP;
+        /* A number */
+        else if (PL_parser->expect != XOPERATOR && at + 1 < end && *at == '.' && isDIGIT(at[1])) NOOP;
         else if (PL_parser->expect == XOPERATOR && at + 1 < end && *at == 'x' && isDIGIT(at[1])) add_token(aTHX_ unit, at, "x", 1, TRUE);
         else if (at + length <= end && memEQ(at, run, length)) {
             const char *const *operator;

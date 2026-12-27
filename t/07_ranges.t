@@ -93,6 +93,11 @@ subtest 'operators with their operands' => sub {
     expression '$x = -', '$x <<<**>>> 2',             ' * $y';
     expression '$x = ',  '(1 + $x) <<<*>>> ($y - 1)', '';
     expression '',       'g (1 + $x) <<<*>>> ($y - 1)', '';
+    for my $after (' x3', ' CORE::if $x') {
+        my $got = source_at('expression', "$START return \$x * \$y$after; }", length "$START return \$x ");
+        ok !defined $got || $got eq '$x * $y', "nothing wrong in front of$after" or diag $got;
+    }
+    expression 'if ($x) { 1 } ', '.5 <<<+>>> $x',             '';
     expression '',       '$x = 1 <<<and>>> g $x, 1',  ' or $y';
     expression '',       '$x <<<||=>>> $y && 1',      ' if $y';
     expression '',       "first { \$_->m('A') } \$x->m <<<or>>> \$y",   '';
