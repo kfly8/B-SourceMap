@@ -55,6 +55,9 @@ sub _trim ($operator, $lines) {
     return;
 }
 
+# One that surely ends here: not the "q" of q#...#
+my $SIMPLE_TOKEN = qr/[)\]}]|[\$\@%&]\w+(?:::\w+)*|(?!(?:q[qrwx]?|[msy]|tr)\b)\w+(?:::\w+)*|[0-9_]+\.[0-9_]+|'[^'\\]*'|"[^"\\]*"/;
+
 # The place of a condition or an expression, which is all there is between two others, without the space and the comments
 # around it. Returns nothing when this is not sure.
 sub _trimmed ($places, $is_sure, $lines) {
@@ -81,12 +84,19 @@ sub _trimmed ($places, $is_sure, $lines) {
     my $before = $lines->[ $end_line - 1 ] // return;
     return if substr($before, $end_column) !~ /\A[^\s#]/;
     $before = substr $before, 0, $end_column;
-    if ($before =~ /\S/) { $end_column = length($before =~ s/\s+\z//r) }
-    else {
-        # There may be comments in between, so this has to recognize the last token
-        substr($lines->[ $last_line - 1 ], $last_column) =~ /\A(\s*(?:[)\]}]|[\$\@%&]?\w+(?:::\w+)*|'[^'\\]*'|"[^"\\]*"))\s*(?:#.*)?$/ or return;
-        ($end_line, $end_column) = ($last_line, $last_column + length $1);
+    if ($before !~ /\S/) {
+        my @between = $lines->@[$last_line - 1 .. $end_line - 2];
+        substr($between[0], 0, $last_column) = ' ' x $last_column if @between;
+        if (grep { /#|\A=[a-zA-Z]/ } @between) {
+            # A comment, or a part of the last token?
+            $before   = $between[0] =~ /\A(\s*$SIMPLE_TOKEN)\s*(?:#.*)?$/ ? $1 : return;
+            $end_line = $last_line;
+        }
+        else {
+            while ($before !~ /\S/) { $before = pop @between // return; $end_line-- }
+        }
     }
+    $end_column = length($before =~ s/\s+\z//r);
     return if $line == $end_line && $column >= $end_column;
     my @inside = $lines->@[$line - 1 .. $end_line - 1];
     substr($inside[-1], $end_column) = '';

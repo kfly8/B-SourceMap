@@ -212,6 +212,10 @@ static bool listed(const char *list, const char *text) {
     return strstr(list, word) != NULL;
 }
 
+static bool has_condition(const token_t *token) {
+    return token->is_word && listed(" if unless elsif while until for foreach ", token->text);
+}
+
 /* ---- Where the lexer is ---- */
 
 /* Whether the name of a file is one of the paths, or ends with one of them after a slash. */
@@ -486,7 +490,7 @@ static SSize_t keyword_around(const unit_t *unit, reach_t condition, reach_t blo
         else if (listed(" ( [ { ", text)) {
             Size_t close; int inside = 1;
             if (depth) { depth--; continue; }
-            if (*text == '(' && i && tokens[i - 1].is_word && listed(" if unless elsif while until for foreach ", tokens[i - 1].text)) {
+            if (*text == '(' && i && has_condition(&tokens[i - 1])) {
                 /* for (START; CONDITION; STEP) */
                 if (semicolons != (tokens[i - 1].text[0] == 'f')) return NO_TOKEN;
                 if (semicolons) return i - 1;
@@ -526,7 +530,7 @@ static range_t condition_of(const unit_t *unit, SSize_t token, expression_t expr
     Size_t i;
     int depth = 0;
     if (*text == '?') { found = expression.range; found.before = tokens[token].start; return found; }
-    if (!tokens[token].is_word || !listed(" if unless elsif while until for foreach ", text)) return found;
+    if (!has_condition(&tokens[token])) return found;
     i = token + 1;
     found.after = tokens[token].end;
     /* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION; */
@@ -578,7 +582,8 @@ static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_
         (void)hv_stores(result, "text", newSVpv(found->text, 0));
         (void)hv_stores(result, "line", newSVuv(PLACE_LINE(found->start)));
         (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(found->start)));
-        if (expression.operator != found->start) expression.range.known = FALSE;
+        /* The parser also puts STATEMENT if CONDITION together from three. */
+        if (expression.operator != found->start || has_condition(found)) expression.range.known = FALSE;
         store_range(aTHX_ result, "condition", unit, condition_of(unit, token, expression));
         store_range(aTHX_ result, "expression", unit, expression.range);
         return;
