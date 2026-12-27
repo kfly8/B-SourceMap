@@ -1,7 +1,7 @@
 package B::SourceMap;
 use v5.38;
 
-our $VERSION = "v0.0.2";
+our $VERSION = "v0.0.3";
 
 use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
