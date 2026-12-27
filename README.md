@@ -112,6 +112,16 @@ must not be loaded yet. Each operator is a hash:
     The place. The line starts at 1, and the column, in bytes, at 0. The text is what is written
     there, which is not always what the op does: perl compiles `return if !$x` into an `or`.
 
+- condition
+
+    ```perl
+    { line => 6, column => 8, end_line => 6, end_column => 41 }
+    ```
+
+    Where the condition of a `? :` or of a keyword is, without the parentheses of `if (...)`. The end is
+    the place after its last character. This is missing in the few cases when it is not sure, such as a
+    comment between the condition and its end.
+
 - parent
 
     The index of the nearest operator around this one, if there is one.

@@ -36,15 +36,25 @@ for my $file (@ARGV) {
         if (@reasons) { $count{unconfirmed}++; push @report, sprintf '    %s %d:%d %s (%s)', @{ $all[$index] }{qw(op line column text)}, join '; ', @reasons }
         else          { $count{right}++ }
     }
+    my $ops;
+    for my $index (@places) {
+        next if $all[$index]{text} !~ /^(?:\?|if|unless|elsif|while|until|for|foreach)$/;
+        my $condition = $all[$index]{condition};
+        if (!$condition) { $count{no_condition}++; push @report, sprintf '    %s %d:%d no condition', @{ $all[$index] }{qw(text line column)}; next }
+        $ops //= ${ (compile($file, $source, 1))[0] // \"" };
+        my $reason = check_condition($file, $source, \@all, $index, $ops, map { $starts[$condition->{"${_}line"} - 1] + $condition->{"${_}column"} } '', 'end_');
+        if ($reason) { $count{conditions_unconfirmed}++; push @report, sprintf '    condition of %s %d:%d %s', @{ $all[$index] }{qw(text line column)}, $reason }
+        else         { $count{conditions}++ }
+    }
     say join '  ', $file, map { "$_ $count{$_}" } qw(operators unknown right unconfirmed);
     say for @report;
     $total{$_} += $count{$_} for keys %count;
 }
-say join '  ', 'TOTAL', map { "$_ " . ($total{$_} // 0) } qw(operators unknown right unconfirmed);
+say join '  ', 'TOTAL', map { "$_ " . ($total{$_} // 0) } qw(operators unknown right unconfirmed conditions conditions_unconfirmed no_condition);
 die "No operator at all\n" if !$total{operators};
 
 # In a child, so that nothing of the changed code stays here
-sub compile ($file, $source) {
+sub compile ($file, $source, $wants_ops = 0) {
     pipe my $read, my $write or die $!;
     my $pid = fork // die $!;
     if (!$pid) {
@@ -55,7 +65,11 @@ sub compile ($file, $source) {
         # Not stop, which would look for the text in the file: the source is not the one of the file
         B::SourceMap->start($file);
         eval { require $file };
-        store_fd(B::SourceMap::_stop(), $write);
+        my $found = B::SourceMap::_stop();
+        # In the source, and not in the file: the numbers of _stop are not for others
+        my $lines = [split /^/, $source];
+        for (grep { $_->{condition} } @$found) { delete $_->{condition} if !($_->{condition} = B::SourceMap::_trimmed($_->{text}, $_->{condition}, $lines)) }
+        store_fd($wants_ops ? [\(my $names = all_ops($file))] : $found, $write);
         close $write;
         POSIX::_exit(0);
     }
@@ -95,6 +109,47 @@ sub check ($file, $source, $start, $before, $index) {
         push @reasons, inserted($before, \@after, $index, 'or') // return;
     }
     return @reasons ? @reasons : 'no way to check it';
+}
+
+# The condition starts and ends where it should when it can have parentheses that change nothing, and
+# when all of it is an operand of what is written in front of these
+sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
+    my $text = substr $source, $start, $end - $start;
+    my sub with ($new) { return substr($source, 0, $start) . $new . substr($source, $end) }
+    return 'other ops with parentheses' if ${ (compile($file, with("+($text)"), 1))[0] // \"" } ne $ops;
+    # while (<$fh>) means something else than while (0 | <$fh>)
+    return if $text =~ /\A<[^<>]*>\z/;
+    return inserted($before, [compile($file, with("+($TERM ($text))"))], $index, 'bit_or');
+}
+
+# The names of all the ops of all the subs of a file
+sub all_ops ($file) {
+    require B;
+    my (%seen, @names);
+    my sub walk ($op) {
+        return if !$$op;
+        push @names, $op->name;
+        if ($op->flags & B::OPf_KIDS()) { for (my $kid = $op->first; $$kid; $kid = $kid->sibling) { __SUB__->($kid) } }
+    }
+    my sub add ($cv) {
+        return if $seen{$$cv}++ || ref $cv ne 'B::CV' || !$cv->can('FILE') || ($cv->FILE // '') !~ /\Q$file\E\z/;
+        push @names, 'sub';
+        walk($cv->ROOT) if ${ $cv->ROOT };
+        my $pads = $cv->PADLIST;
+        return if ref $pads ne 'B::PADLIST' || !$pads->MAX;
+        __SUB__->($_) for grep { ref eq 'B::CV' } ($pads->ARRAY)[1]->ARRAY;
+    }
+    my sub visit ($stash, $name) {
+        return if $seen{$stash}++;
+        no strict 'refs';
+        for my $key (sort keys %$stash) {
+            if ($key =~ /::\z/) { __SUB__->(\%{"$name$key"}, "$name$key") if $key ne 'main::'; next }
+            my $code = ref \$stash->{$key} eq 'GLOB' ? *{ $stash->{$key} }{CODE} : ref $stash->{$key} eq 'CODE' ? $stash->{$key} : undef;
+            add(B::svref_2object($code)) if $code;
+        }
+    }
+    visit(\%main::, '');
+    return join ' ', @names;
 }
 
 sub line_starts ($source) { my @starts = (0); push @starts, pos $source while $source =~ /\n/g; return @starts }

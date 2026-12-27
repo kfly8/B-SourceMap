@@ -24,7 +24,20 @@ typedef struct {
     char    text[12];
     bool    is_word;
     bool    is_infix;   /* and not a prefix, such as the "*" of *glob */
+    bool    is_first;   /* of a statement */
+    bool    is_value;   /* A string, a number or a name with "::". The lexer calls no hook for them, but makes an op. */
+    bool    is_quote;   /* with variables: a value that starts somewhere after the token before it */
+    U32     depth;      /* of the stack of the parser, with this token on top; 0 when not known yet */
 } token_t;
+
+/* What is between two tokens, without them. The Perl part finds out about the space in there. */
+typedef struct {
+    bool    known;
+    bool    after_name;     /* The end of the token before is not known: it is a name, or the "$" of one */
+    place_t after;
+    place_t first;          /* Of ? : only. Where the first token inside starts, or 0 when it is a quote with variables */
+    place_t before;
+} range_t;
 
 /* One run of the parser over one file. A file that carries others inside, as App::FatPacker
  * makes them, is parsed by several parsers at once, all under the same name. */
@@ -43,6 +56,7 @@ typedef struct {
     U32       unit;
     bool      quoted;
     place_t   at;
+    range_t   condition;    /* of ? :, but for its end */
 } entry_t;
 
 /* The first and the last place reached while an operand was made. */
@@ -90,6 +104,8 @@ static const char *const infix_operators[] = {
     "->", "++", "--", "**", "=~", "!~", "==", "!=", "<=", ">=", "&&", "||", "//", "..", "^^",
     "+=", "-=", "*=", "/=", ".=", "%=", "x=", "&=", "|=", "^=", "<<", ">>", "=>", "|.", "&.", "^.",
     "+", "-", "*", "/", "%", ".", "<", ">", "=", "?", ":", "&", "|", "^", ",", ";", "(", ")", "[", "]", "{", "}",
+    /* These are always a prefix */
+    "$", "@", "!", "\\", "~",
     NULL
 };
 
@@ -236,31 +252,120 @@ static const char *after_space(pTHX_ const char *at) {
     return at;
 }
 
+static token_t *new_token(pTHX_ unit_t *unit, place_t start, const char *text, STRLEN length) {
+    token_t *token;
+    if (unit->count == unit->size) { unit->size = unit->size ? unit->size * 2 : 256; Renew(unit->tokens, unit->size, token_t); }
+    token = &unit->tokens[unit->count++];
+    Zero(token, 1, token_t);
+    token->start = start;
+    token->end = start + length;
+    token->is_first = PL_parser->expect == XSTATE;
+    Copy(text, token->text, length, char);
+    return token;
+}
+
 static void add_token(pTHX_ unit_t *unit, const char *at, const char *text, STRLEN length, bool is_word) {
+    const place_t start = place_of(aTHX_ at);
     token_t *token;
     if (length >= sizeof token->text) return;
-    if (unit->count == unit->size) { unit->size = unit->size ? unit->size * 2 : 256; Renew(unit->tokens, unit->size, token_t); }
-    token = &unit->tokens[unit->count];
-    token->start = place_of(aTHX_ at);
-    token->end = token->start + length;
+    /* The lexer sometimes reads the same token again. */
+    if (unit->count && unit->tokens[unit->count - 1].start >= start) return;
+    token = new_token(aTHX_ unit, start, text, length);
     token->is_word = is_word;
-    Copy(text, token->text, length, char); token->text[length] = '\0';
     /* After the name of a function Perl expects an operand, but these cannot start one. */
     token->is_infix = PL_parser->expect == XOPERATOR || !listed(" + - * / // % & < << . .. ... ", token->text)
         || (*token->text == '.' && !isDIGIT(at[length]))
         /* After shift and the like it also knows that // is no pattern. */
         || (PL_parser->expect == XTERMORDORDOR && strEQ(token->text, "//"));
-    /* The lexer sometimes reads the same token again. */
-    if (unit->count && unit->tokens[unit->count - 1].start >= token->start) return;
-    unit->count++;
     if (token->end > unit->last_seen) unit->last_seen = token->end;
+}
+
+/* ---- Where an operand starts ---- */
+
+/*
+ * The parser keeps what it has read in a stack. For A ? B : C there are five things on top of it when
+ * the op is made, and the first token of A is the first one that was put as high as A is, or higher.
+ *
+ * The height of a token is known when the lexer looks for the next one.
+ */
+static bool is_open(const token_t *token) { return listed(" ( [ { ", token->text); }
+static bool is_close(const token_t *token) { return listed(" ) ] } ", token->text); }
+
+static bool starts_quote(const token_t *token) {
+    return listed(token->is_word ? " q qq qw qx qr m s y tr " : token->is_infix ? "" : " / // < << ", token->text);
+}
+
+static token_t *add_value(pTHX_ unit_t *unit, place_t at) {
+    /* It cannot go on with what a bracket has ended. */
+    const bool follows_bracket = unit->count && is_close(&unit->tokens[unit->count - 1]);
+    token_t *token = new_token(aTHX_ unit, at, "", 0);
+    token->is_value = TRUE;
+    if (follows_bracket) token->is_first = TRUE;
+    return token;
+}
+
+static void settle(pTHX_ unit_t *unit, place_t at) {
+    token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
+    if (last && !last->depth && at > last->start && PL_parser->yychar == NO_LOOKAHEAD) last->depth = PL_parser->ps - PL_parser->stack;
+}
+
+/* A quote with variables starts with two things: the function that joins the parts, and a "(" that saves
+ * the state of the lexer. This is called for each part, and does something for the first one only. */
+static void settle_quote(pTHX_ unit_t *unit) {
+    token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
+    const yy_stack_frame *top = PL_parser->ps;
+    if (!last || last->depth || PL_parser->yychar != NO_LOOKAHEAD) return;
+    while (top > PL_parser->stack && top[-1].savestack_ix == top->savestack_ix) top--;
+    if (top - PL_parser->stack < 2) return;
+    if (!starts_quote(last)) {
+        last->depth = top - PL_parser->stack - 2;
+        last = add_value(aTHX_ unit, last->end);
+        last->is_quote = TRUE;
+    }
+    last->depth = top - PL_parser->stack - 1;
+}
+
+static range_t first_operand(pTHX_ const unit_t *unit) {
+    const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
+    const token_t *tokens = unit->tokens;
+    range_t found = { FALSE, FALSE, 0, 0, 0 };
+    Size_t start = unit->count, i;
+    while (start && !(tokens[start - 1].depth == depth + 1 && *tokens[start - 1].text == '?')) start--;
+    if (!start) return found;
+    start--;
+    for (i = start; i > 0; start = i) {
+        U32 height = tokens[--i].depth;
+        if (is_close(&tokens[i])) {
+            int open = 1;
+            while (open && i > 0) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
+            if (open) return found;
+            /* On top of the "{" of a block the parser puts something at once, and takes all of it away after the "}". */
+            if (tokens[i].depth < height) height = tokens[i].depth;
+        }
+        else if (is_open(&tokens[i])) height = 0;
+        if (height < depth) break;
+        if (tokens[i].is_first) { start = i; break; }
+    }
+    if (*tokens[start].text == '?') return found;
+    if (start) {
+        const token_t *before = &tokens[start - 1];
+        /* sort NAME LIST: the lexer reads the name together with the word. */
+        if (strEQ(before->text, "sort")) return found;
+        found.after = before->end;
+        found.after_name = before->is_value || strEQ(before->text, "$");
+    }
+    found.first = tokens[start].is_quote ? 0 : tokens[start].start;
+    found.known = TRUE;
+    return found;
 }
 
 static int on_word(pTHX_ char *word, STRLEN length, OP **op) {
     unit_t *unit = current_unit(aTHX);
-    if (unit && !in_quote(aTHX)) {
+    if (unit && in_quote(aTHX)) settle_quote(aTHX_ unit);
+    else if (unit) {
         const char *at = PL_parser->bufptr - length;
         if (at >= SvPVX(PL_parser->linestr) && memEQ(at, word, length)) {
+            settle(aTHX_ unit, place_of(aTHX_ at));
             /* The only assignment that starts with a letter */
             if (length == 1 && *word == 'x' && PL_parser->expect == XOPERATOR && at[1] == '=') add_token(aTHX_ unit, at, "x=", 2, TRUE);
             else add_token(aTHX_ unit, at, word, length, TRUE);
@@ -271,10 +376,14 @@ static int on_word(pTHX_ char *word, STRLEN length, OP **op) {
 
 static STRLEN on_infix(pTHX_ char *run, STRLEN length, struct Perl_custom_infix **definition) {
     unit_t *unit = current_unit(aTHX);
-    if (unit && !in_quote(aTHX)) {
+    if (unit && in_quote(aTHX)) settle_quote(aTHX_ unit);
+    else if (unit) {
         const char *at = after_space(aTHX_ PL_parser->bufptr), *end = PL_parser->bufend;
+        const bool is_pod = PL_parser->expect == XSTATE && *at == '=' && at + 1 < end && isALPHA(at[1]) && !PLACE_COLUMN(place_of(aTHX_ at));
+        settle(aTHX_ unit, place_of(aTHX_ at));
         /* (0) x3 is an operator and a number, though it looks like a word. */
-        if (PL_parser->expect == XOPERATOR && at + 1 < end && *at == 'x' && isDIGIT(at[1])) add_token(aTHX_ unit, at, "x", 1, TRUE);
+        if (is_pod) NOOP;
+        else if (PL_parser->expect == XOPERATOR && at + 1 < end && *at == 'x' && isDIGIT(at[1])) add_token(aTHX_ unit, at, "x", 1, TRUE);
         else if (at + length <= end && memEQ(at, run, length)) {
             const char *const *operator;
             for (operator = infix_operators; *operator; operator++) {
@@ -390,13 +499,52 @@ static SSize_t find_token(const OP *op, const unit_t *unit, reach_t left, reach_
     return found;
 }
 
-static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_t whole) {
+/* The condition of the keyword or the "?" at the token. */
+static range_t condition_of(const unit_t *unit, SSize_t token, range_t of_question_mark) {
+    const token_t *tokens = unit->tokens;
+    const char *text = tokens[token].text;
+    range_t found = { FALSE, FALSE, 0, 0, 0 };
+    Size_t i;
+    int depth = 0;
+    if (*text == '?') { found = of_question_mark; found.before = tokens[token].start; return found; }
+    if (!tokens[token].is_word || !listed(" if unless elsif while until for foreach ", text)) return found;
+    i = token + 1;
+    found.after = tokens[token].end;
+    /* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION; */
+    if ((tokens[token].is_first || *text == 'e')) {
+        found.after = tokens[i++].end;
+        if (*text == 'f') {
+            for (; i < unit->count && (depth || *tokens[i].text != ';'); i++) {
+                if (listed(" ( [ { ", tokens[i].text)) depth++; else if (listed(" ) ] } ", tokens[i].text)) depth--;
+            }
+            if (i == unit->count) return found;
+            found.after = tokens[i++].end;
+        }
+    }
+    for (; i < unit->count; i++) {
+        if (listed(" ( [ { ", tokens[i].text)) depth++;
+        else if (!depth && listed(" ) ] } ; ", tokens[i].text)) { found.before = tokens[i].start; found.known = TRUE; break; }
+        else if (listed(" ) ] } ", tokens[i].text)) depth--;
+    }
+    return found;
+}
+
+static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_t whole, range_t condition) {
     (void)hv_stores(result, "file", newSVpv(unit->name, 0));
     if (token >= 0) {
         const token_t *found = &unit->tokens[token];
         (void)hv_stores(result, "text", newSVpv(found->text, 0));
         (void)hv_stores(result, "line", newSVuv(PLACE_LINE(found->start)));
         (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(found->start)));
+        condition = condition_of(unit, token, condition);
+        if (condition.known) {
+            AV *places = newAV();
+            const place_t all[] = { condition.after, condition.first, condition.before };
+            int i;
+            for (i = 0; i < 3; i++) { av_push(places, newSVuv(PLACE_LINE(all[i]))); av_push(places, newSVuv(PLACE_COLUMN(all[i]))); }
+            av_push(places, newSVuv(condition.after_name));
+            (void)hv_stores(result, "condition", newRV_noinc((SV *)places));
+        }
         return;
     }
     (void)hv_stores(result, "unknown", newSVpv(token == AMBIGUOUS ? "ambiguous" : token == IN_QUOTE ? "in a quote" : "no token", 0));
@@ -408,6 +556,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0 };
     reach_t whole = nothing, operands[2] = { nothing, nothing };
     const entry_t *entry = entry_of(op);
+    const range_t no_range = { FALSE, FALSE, 0, 0, 0 };
     const bool mine = entry->op && entry->unit == unit;
     const bool wanted = texts_of(op->op_type) && !is_implicit(op);
     const OP *written = without_implicit_topic(aTHX_ op);
@@ -438,7 +587,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     if (op->op_type == OP_SUBST && cPMOPx(op)->op_pmreplrootu.op_pmreplroot) (void)report(aTHX_ cPMOPx(op)->op_pmreplrootu.op_pmreplroot, unit, parent);
     /* An op made of others is made late, when the lexer has already read on: only the others count. */
     if (!whole.known && mine && !is_added(op)) { whole.known = TRUE; whole.quoted = entry->quoted; whole.first = whole.last = entry->at; }
-    if (wanted) describe(aTHX_ result, &recording.units[unit], find_token(op, &recording.units[unit], operands[0], operands[1], mine && entry->quoted), whole);
+    if (wanted) describe(aTHX_ result, &recording.units[unit], find_token(op, &recording.units[unit], operands[0], operands[1], mine && entry->quoted), whole, mine ? entry->condition : no_range);
     return whole;
 }
 
@@ -461,11 +610,12 @@ static OP *on_check(pTHX_ OP *op, int type) {
     OP *checked;
     entry_t *entry;
     U32 unit_index; place_t now; bool quoted;
+    range_t condition = { FALSE, FALSE, 0, 0, 0 };
     if (!unit) return previous_check[type](aTHX_ op);
     unit_index = unit - recording.units;
     quoted = in_quote(aTHX);
     /* What is made from a quote belongs to the last place seen outside of it. */
-    if (quoted) now = unit->last_seen;
+    if (quoted) { now = unit->last_seen; settle_quote(aTHX_ unit); }
     else {
         const char *at = PL_parser->bufptr;
         const bool looked_ahead = PL_parser->yychar != NO_LOOKAHEAD;
@@ -473,13 +623,20 @@ static OP *on_check(pTHX_ OP *op, int type) {
          * of the token then, but bufptr still is where the lexer started to look for it. */
         if (!looked_ahead && PL_parser->oldbufptr == at) at = after_space(aTHX_ at);
         now = place_of(aTHX_ at);
+        if (!looked_ahead) {
+            const place_t start = place_of(aTHX_ after_space(aTHX_ PL_parser->oldbufptr));
+            const token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
+            /* Not a token that a hook was called for */
+            if (!last || (start > last->start && start >= last->end)) { settle(aTHX_ unit, start); (void)add_value(aTHX_ unit, start); }
+        }
+        if (type == OP_COND_EXPR && PL_parser->yylen == 5) condition = first_operand(aTHX_ unit);
         /* The lexer only moves forward. After a quote of several lines the line number does not. */
         if (now > unit->last_seen) unit->last_seen = now; else now = unit->last_seen;
         if (looked_ahead) now = before_lookahead(aTHX_ unit, now);
     }
-    entry = remember(op); entry->unit = unit_index; entry->quoted = quoted; entry->at = now;
+    entry = remember(op); entry->unit = unit_index; entry->quoted = quoted; entry->at = now; entry->condition = condition;
     checked = previous_check[type](aTHX_ op);
-    if (checked && checked != op) { entry = remember(checked); entry->unit = unit_index; entry->quoted = quoted; entry->at = now; }
+    if (checked && checked != op) { entry = remember(checked); entry->unit = unit_index; entry->quoted = quoted; entry->at = now; entry->condition = condition; }
     /* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
     if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, unit_index, -1);
     if (type == OP_LEAVEEVAL) recording.units[unit_index].parser = NULL;
@@ -545,7 +702,7 @@ _tokens()
     U32 i; Size_t j;
     for (i = 0; i < recording.unit_count; i++) for (j = 0; j < recording.units[i].count; j++) {
         const token_t *token = &recording.units[i].tokens[j];
-        av_push(list, newSVpvf("%" UVuf ":%" UVuf " %s%s", (UV)PLACE_LINE(token->start), (UV)PLACE_COLUMN(token->start), token->text, token->is_word ? "" : token->is_infix ? " (infix)" : " (prefix)"));
+        av_push(list, newSVpvf("%" UVuf ":%" UVuf " %s%s @%u", (UV)PLACE_LINE(token->start), (UV)PLACE_COLUMN(token->start), token->text, token->is_word ? "" : token->is_infix ? " (infix)" : " (prefix)", (unsigned)token->depth));
     }
     RETVAL = newRV_noinc((SV *)list);
   OUTPUT:

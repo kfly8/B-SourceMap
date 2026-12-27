@@ -27,9 +27,13 @@ sub stop ($class) {
     for my $operator (@$found) {
         next if $operator->{unknown} || !defined $operator->{line};
         my $lines = $lines{ $operator->{file} } //= _read_lines($operator->{file});
-        next if _is_there($operator, $lines);
+        if (_is_there($operator, $lines)) {
+            my $condition = _trimmed($operator->{text}, (delete $operator->{condition} // next), $lines);
+            $operator->{condition} = $condition if $condition;
+            next;
+        }
         # A "#line" may claim a place that is not the real one.
-        delete $operator->@{qw(line column text)};
+        delete $operator->@{qw(line column text condition)};
         $operator->{unknown} = 'other text';
     }
     return $found;
@@ -39,6 +43,40 @@ sub _read_lines ($path) {
     open my $in, '<:raw', $path or return [];
     local $/ = "\n";
     return [<$in>];
+}
+
+# The place of a condition, which is all there is between two others, without the space and the comments
+# around it. Returns nothing when this is not sure.
+sub _trimmed ($text, $places, $lines) {
+    my ($line, $column, $first_line, $first_column, $end_line, $end_column, $is_after_name) = @$places;
+    ($line, $column) = (1, 0) if !$line;
+    if ($is_after_name) {
+        substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*)/ or return;
+        $column += length $1;
+    }
+    my $in_pod;
+    while (1) {
+        return if $line > $end_line;
+        my $rest = $lines->[ $line - 1 ] // return;
+        $in_pod = 1 if !$column && $rest =~ /\A=[a-zA-Z]/;
+        if (!$in_pod && substr($rest, $column) =~ /\A(\s*)[^\s#]/) { $column += length $1; last }
+        $in_pod = 0 if $in_pod && $rest =~ /\A=cut\b/;
+        ($line, $column) = ($line + 1, 0);
+    }
+    # Something in front that the lexer has not told of, such as CORE::die
+    return if $text ne '?' ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
+
+    my $before = substr $lines->[ $end_line - 1 ] // return, 0, $end_column;
+    my $is_earlier;
+    while ($before !~ /\S/) {
+        return if --$end_line < $line;
+        ($before, $is_earlier) = ($lines->[ $end_line - 1 ], 1);
+    }
+    # A comment, or a part of the condition?
+    return if $is_earlier && $before =~ /#|\A=cut\b/;
+    $end_column = length($before =~ s/\s+\z//r);
+    return if $line == $end_line && $column >= $end_column;
+    return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
 }
 
 sub _is_there ($operator, $lines) {
@@ -161,6 +199,14 @@ as the sub exists. Perl frees the code outside of any sub as soon as it has run.
 
 The place. The line starts at 1, and the column, in bytes, at 0. The text is what is written
 there, which is not always what the op does: perl compiles C<return if !$x> into an C<or>.
+
+=item condition
+
+    { line => 6, column => 8, end_line => 6, end_column => 41 }
+
+Where the condition of a C<? :> or of a keyword is, without the parentheses of C<if (...)>. The end is
+the place after its last character. This is missing in the few cases when it is not sure, such as a
+comment between the condition and its end.
 
 =item parent
 
