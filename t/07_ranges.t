@@ -97,6 +97,9 @@ subtest 'operators with their operands' => sub {
         my $got = source_at('expression', "$START return \$x * \$y$after; }", length "$START return \$x ");
         ok !defined $got || $got eq '$x * $y', "nothing wrong in front of$after" or diag $got;
     }
+    is condition_at("$START if (CORE::time) { 1 } }", length "$START "), 'CORE::time', 'a condition without a token';
+    is condition_at("$START if (CORE::time # )\n) { 1 } }", length "$START "), undef, 'but not with a comment';
+    expression 'sub x; if ($x) { 1 } ', 'x($y) <<<?>>> $z : 2', '';
     is condition_at("$START return \$x ? 1 : 2 CORE::if \$y; }", length "$START return \$x "), '$x', 'the condition does not depend on what follows';
     expression 'if ($x) { 1 } ', '.5 <<<+>>> $x',             '';
     expression '',       '$x = 1 <<<and>>> g $x, 1',  ' or $y';

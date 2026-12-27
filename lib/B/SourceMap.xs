@@ -349,7 +349,7 @@ static bool starts_statement(const token_t *tokens, Size_t i) {
     const U32 depth = tokens[i].depth;
     int open = 1;
     if (!tokens[i].is_first) return FALSE;
-    if (tokens[i].is_word && listed(" or and xor cmp eq ne lt gt le ge isa x ", tokens[i].text)) return FALSE;
+    if (tokens[i].is_word && listed(" or and xor cmp eq ne lt gt le ge isa ", tokens[i].text)) return FALSE;
     if (!tokens[i].is_word && tokens[i].is_infix && !listed(" $ @ % & * ! \\ ~ + - ++ -- < << / // ( [ { ; ", tokens[i].text)) return FALSE;
     if (!i || *tokens[i - 1].text != '}') return TRUE;
     for (i--; open && i > 0;) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
@@ -583,13 +583,14 @@ static bool has_here_document(const unit_t *unit, range_t range) {
 
 static void store_range(pTHX_ HV *result, const char *name, const unit_t *unit, range_t range) {
     const Size_t end = range.known ? token_from(unit, range.before) : 0;
-    const place_t last = end ? unit->tokens[end - 1].start : 0;
+    /* Of if (CORE::time) no token is known. */
+    const place_t last = end && unit->tokens[end - 1].start > range.after ? unit->tokens[end - 1].start : range.after;
     /* The place of a value is a guess, that is wrong for a string of several lines. */
-    const place_t gap = end > 1 && unit->tokens[end - 1].is_value ? unit->tokens[end - 2].end : last;
+    const place_t gap = end > 1 && last > range.after && unit->tokens[end - 1].is_value ? unit->tokens[end - 2].end : last;
     const place_t places[] = { range.after, range.first, gap, last, range.before };
     AV *list;
     int i;
-    if (!range.known || last < range.after || has_here_document(unit, range)) return;
+    if (!range.known || has_here_document(unit, range)) return;
     list = newAV();
     for (i = 0; i < 5; i++) { av_push(list, newSVuv(PLACE_LINE(places[i]))); av_push(list, newSVuv(PLACE_COLUMN(places[i]))); }
     av_push(list, newSVuv(range.after_name));
