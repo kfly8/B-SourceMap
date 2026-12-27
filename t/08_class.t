@@ -12,7 +12,7 @@ sub found_in ($code) {
     return [map {
         my $range = $_->{text} =~ /\A(?:if|while)\z/ ? $_->{condition} : $_->{expression};
         is substr($lines[$_->{line} - 1], $_->{column}, length $_->{text}), $_->{text}, "$_->{text} is at $_->{line}:$_->{column}";
-        "$_->{text}: " . ($range ? substr($lines[$range->{line} - 1], $range->{column}, $range->{end_column} - $range->{column}) : 'not known');
+        "$_->{text}: " . (!$range ? 'not known' : $range->{end_line} != $range->{line} ? 'several lines' : substr($lines[$range->{line} - 1], $range->{column}, $range->{end_column} - $range->{column}));
     } sort { $a->{line} <=> $b->{line} || $a->{column} <=> $b->{column} } grep { !$_->{unknown} } @$operators];
 }
 
