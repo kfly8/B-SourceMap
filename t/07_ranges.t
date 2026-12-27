@@ -4,7 +4,7 @@ use lib 't/lib';
 use Compiled qw(write_module);
 use B::SourceMap;
 
-my $START = 'no strict; sub f; sub g; sub h(&@); my ($x, $y, %h, @l); sub { ';
+my $START = 'no strict; sub f; sub g; sub first(&@); sub h(&@); BEGIN { *main::h = \&h } my ($x, $y, %h, @l); sub { ';
 
 # The source of the condition of the operator at this place, or of all of the expression, or nothing
 sub source_at ($name, $code, $place) {
@@ -76,7 +76,7 @@ subtest 'keywords' => sub {
 };
 
 subtest 'not when it is not sure' => sub {
-    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x && q(a # b) # or not\n ? 1 : 2", "return \$x && q#abc#\n ? 1 : 2";
+    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x && q(a # b) # or not\n ? 1 : 2", "return \$x && q#abc#\n ? 1 : 2", "return \$x && defined # or\n CORE::time\n ? 1 : 2";
     is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }", "f <<A if \$x\na\nA\n}", "if (\$x && q#abc#\n) { 1 } }";
     is condition_at("$START if ($_\n\n ) { 1 } }", length("$START ")), $_, s/\n/\\n/r . ', and the end of the line' for '$x << 2', '$x > 1.5', '$x++', '$x =~ /foo/', '$h{q}', "f(\n1)";
     is condition_at("$START if ($_ # it's\n\n# :)\n) { 1 } }", length("$START ")), $_, "$_, and a comment" for '$x', '$x > 1.5', 'f($x)', '$h{q}', '$x eq "a"', '$My::f', '$q';
@@ -85,7 +85,7 @@ subtest 'not when it is not sure' => sub {
 
 subtest 'operators with their operands' => sub {
     for my $around (['', ''], ['return ', ';'], ['g ', ';'], ['g 1, ', ', 2'], ['$x = ', ' if $y'], ['$x || ', ' || $y'], ['$x // ', ''], ['(1, ', ')'], ['print {$x} ', ''],
-        ['if ($x) { 1 } ', ''], ['not ', ' or $y'], ['$x ? ', ' : 1'], ['$x ? 1 : ', ''], ['[', ']'], ['$h{', '}'], ['if (', ') { 1 }']) {
+        ['if ($x) { 1 } ', ''], ['not ', ' or $y'], ['abs(', ')'], ['-(', ')'], ['f(1)->g(', ')'], ['$x ? ', ' : 1'], ['$x ? 1 : ', ''], ['[', ']'], ['$h{', '}'], ['if (', ') { 1 }']) {
         expression $around->[0], $_, $around->[1]
             for '$x <<<&&>>> $y', '$x && f($y) <<<&&>>> "a$x"', '!$x <<<&&>>> defined $y', "'a' eq \$x <<<&&>>> \$y == 1", '-$x->{a}[0] <<<&&>>> [1, $y]', '$x <<<==>>> 1 + $y', '1 <<<+>>> $x * 2',
             '$x * 2 <<<->>> $y', "'a' <<<.>>> \$x", '$x->m(1) <<<lt>>> q(b)', "\$x # not &&\n <<<&&>>> \$y", 'wantarray <<<&&>>> $x';
@@ -95,6 +95,15 @@ subtest 'operators with their operands' => sub {
     expression '',       'g (1 + $x) <<<*>>> ($y - 1)', '';
     expression '',       '$x = 1 <<<and>>> g $x, 1',  ' or $y';
     expression '',       '$x <<<||=>>> $y && 1',      ' if $y';
+    expression '',       "first { \$_->m('A') } \$x->m <<<or>>> \$y",   '';
+    expression '',       'my $r = first { $_ } @l <<<or>>> g, 1', ' if $y';
+    expression '',       '$x = main::h { $_ } @l <<<or>>> $y', '';
+    is condition_at("$START h { 1 } if (\$x) || \$y; }", length "$START h { 1 } "), '($x) || $y', 'if after such a block';
+    expression '', 'first { 1 } or $x <<<or>>> $y',   ' if $x';
+    expression '', 'first { 1 } || $x <<<||>>> $y',   '';
+    expression '', 'first { 1 } @l or $x <<<or>>> $y', '';
+    expression 'first { $_ } ', '$x <<<&&>>> $y',               ' or 1';
+    expression "\$x; $_ ", '$x <<<or>>> $y', '' for 'if ($x) { 1 }', 'if ($x) { 1 } else { 2 }', '{ 1 }', '{ { 1 } }', 'sub n { 1 }', 'BEGIN { 1 }', 'L: { 1 }', 'package Foo { 1 }', 'for (1) { 1 } continue { 2 }';
     expression 'g ',     '$x <<<?>>> $y : $x || 1',   ', 2';
     expression '$x = ',  "\$x <<<&&>>> 'I'",          " # it's a comment\n && \$y";
     expression '$x = ',  '$x <<<&&>>> $y->{a}',       "\n # one\n # and another\n || \$y";

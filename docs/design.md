@@ -72,6 +72,8 @@ the parser has read ahead, to know that the expression is complete.
 - Strings, numbers and names such as `Foo::bar` have no hook. The op that the lexer makes for them tells of them.
 - `if (...) { ... } $x ? 1 : 2`: the parser first looks at the `$` to know that no `else` follows, and the
   `if` still is in the stack. `PL_parser->expect` tells that a statement starts there.
+- For the lexer a statement also starts after the block of `first { ... } @list or return`. Then `first` is still in
+  the stack, below the next token. The stack also tells `if (...) { ... }` from `... if (...) || ...`.
 - When the text between the token before and the first one is not empty, there is something that no hook has told
   of, such as `CORE::die`. Then the answer is that the condition is not known. It is the same with `CORE::` in
   the condition, as in `return CORE::length($x) ? 1 : 2`: the height of `return` is not known there.

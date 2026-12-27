@@ -343,6 +343,17 @@ static void settle_quote(pTHX_ unit_t *unit) {
     last->depth = top - PL_parser->stack - 1;
 }
 
+/* For the lexer a statement also starts after the block of first { ... } @list, but then the function is still in the stack. */
+static bool starts_statement(const token_t *tokens, Size_t i) {
+    const U32 depth = tokens[i].depth;
+    int open = 1;
+    if (!tokens[i].is_first || listed(" or and xor cmp eq ne lt gt le ge isa x || && ^^ ? == != > >= | ^ . = ", tokens[i].text)) return FALSE;
+    if (!i || *tokens[i - 1].text != '}') return TRUE;
+    for (i--; open && i > 0;) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
+    if (open || !i || listed(" ; : { } ", tokens[i - 1].text)) return TRUE;
+    return depth <= tokens[i - 1].depth;
+}
+
 /* A ? B : C, or A OPERATOR B: the operator is one above A, and all that follows is higher. */
 static expression_t expression_now(pTHX_ const unit_t *unit) {
     const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
@@ -366,7 +377,7 @@ static expression_t expression_now(pTHX_ const unit_t *unit) {
         }
         else if (is_open(&tokens[i])) height = 0;
         if (height < depth) break;
-        if (tokens[i].is_first) { start = i; break; }
+        if (starts_statement(tokens, i)) { start = i; break; }
     }
     if (start == operator) return found;
     if (start) {
@@ -533,8 +544,8 @@ static range_t condition_of(const unit_t *unit, SSize_t token, expression_t expr
     if (!has_condition(&tokens[token])) return found;
     i = token + 1;
     found.after = tokens[token].end;
-    /* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION; */
-    if ((tokens[token].is_first || *text == 'e')) {
+    /* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION; The parser puts something on top of the first "(" at once. */
+    if (*text == 'e' || (tokens[token].is_first && i < unit->count && tokens[i].depth > tokens[token].depth + 1)) {
         found.after = tokens[i++].end;
         if (*text == 'f') {
             for (; i < unit->count && (depth || *tokens[i].text != ';'); i++) {

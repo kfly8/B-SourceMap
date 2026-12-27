@@ -89,6 +89,7 @@ sub _trimmed ($places, $is_sure, $lines) {
         substr($between[0], 0, $last_column) = ' ' x $last_column if @between;
         if (grep { /#|\A=[a-zA-Z]/ } @between) {
             # A comment, or a part of the last token?
+            return if grep { /\bCORE::/ } @between;
             $before   = $between[0] =~ /\A(\s*$SIMPLE_TOKEN)\s*(?:#.*)?$/ ? $1 : return;
             $end_line = $last_line;
         }
@@ -231,7 +232,7 @@ comment at its end.
 =item expression
 
 The same for all of the operator with its operands, for the infix ones and C<? :>. What is in front of the
-operator in there is the left operand, or the condition.
+operator in there is the left operand, or the condition. Of a here-document, only the C<<< <<END >>> is in the range.
 
 =item parent
 

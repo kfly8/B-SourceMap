@@ -120,7 +120,7 @@ must not be loaded yet. Each operator is a hash:
 - expression
 
     The same for all of the operator with its operands, for the infix ones and `? :`. What is in front of the
-    operator in there is the left operand, or the condition.
+    operator in there is the left operand, or the condition. Of a here-document, only the `<<END` is in the range.
 
 - parent
 
