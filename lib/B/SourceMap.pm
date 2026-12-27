@@ -61,51 +61,71 @@ my $SIMPLE_TOKEN = qr/[)\]}]|[\$\@%&]\w+(?:::\w+)*|(?!(?:q[qrwx]?|[msy]|tr)\b)\w
 # The place of a condition or an expression, which is all there is between two others, without the space and the comments
 # around it. Returns nothing when this is not sure.
 sub _trimmed ($places, $is_sure, $lines) {
-    my ($line, $column, $first_line, $first_column, $gap_line, $gap_column, $last_line, $last_column, $end_line, $end_column, $is_after_name) = @$places;
-    ($line, $column) = (1, 0) if !$line;
-    if ($is_after_name) {
-        # Or after the "=" of a default in a signature
-        substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*|(?:\/\/|\|\|)?=)/ or return;
-        $column += length $1;
-    }
-    my $in_pod;
-    while (1) {
-        return if $line > $end_line;
-        my $rest = $lines->[ $line - 1 ] // return;
-        $in_pod = 1 if !$column && $rest =~ /\A=[a-zA-Z]/;
-        if (!$in_pod && substr($rest, $column) =~ /\A(\s*)[^\s#]/) { $column += length $1; last }
-        $in_pod = 0 if $in_pod && $rest =~ /\A=cut\b/;
-        ($line, $column) = ($line + 1, 0);
-    }
-    # The lexer does not tell of CORE::die. When it is in front of the first token, it could be a part of
-    # the condition. When it is not, the token before it could be none.
-    return if $is_sure ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
+    my %at;
+    @at{qw(line column first_line first_column gap_line gap_column last_line last_column end_line end_column is_after_name)} = @$places;
 
-    # Perl adds a ";" at the end of a file
-    my $before = $lines->[ $end_line - 1 ] // return;
-    return if substr($before, $end_column) !~ /\A[^\s#]/;
-    $before = substr $before, 0, $end_column;
-    if ($before !~ /\S/) {
-        my @between = $lines->@[$last_line - 1 .. $end_line - 2];
-        substr($between[0], 0, $last_column) = ' ' x $last_column if @between;
-        if (grep { /#|\A=[a-zA-Z]/ } @between) {
-            # A comment, or a part of the last token?
-            return if grep { /\bCORE::/ } @between;
-            return if $gap_line != $last_line || substr($lines->[ $last_line - 1 ], $gap_column, $last_column - $gap_column) =~ /\S/;
-            $before   = $between[0] =~ /\A(\s*$SIMPLE_TOKEN)\s*(?:#.*)?$/ ? $1 : return;
-            $end_line = $last_line;
-        }
-        else {
-            while ($before !~ /\S/) { $before = pop @between // return; $end_line-- }
-        }
+    my ($line, $column) = _start_of(\%at, $lines) or return;
+    if (!$is_sure) {
+        # The lexer does not tell of CORE::die. When it is in front of the first token, it could be a part of
+        # the condition. When it is not, the token before it could be none.
+        my $is_first = $at{first_line}
+            ? $line == $at{first_line} && $column == $at{first_column}
+            : substr($lines->[ $line - 1 ], $column) =~ /\A["`<]/;
+        return if !$is_first;
     }
-    $end_column = length($before =~ s/\s+\z//r);
+    my ($end_line, $end_column) = _end_of(\%at, $lines) or return;
     return if $line == $end_line && $column >= $end_column;
+
     my @inside = $lines->@[$line - 1 .. $end_line - 1];
     substr($inside[-1], $end_column) = '';
     return if !$is_sure && substr(join('', @inside), $column) =~ /\bCORE::/;
     return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
 }
+
+# The first place that is no space, comment or POD
+sub _start_of ($at, $lines) {
+    my ($line, $column) = $at->{line} ? $at->@{qw(line column)} : (1, 0);
+    if ($at->{is_after_name}) {
+        # Or after the "=" of a default in a signature
+        substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*|(?:\/\/|\|\|)?=)/ or return;
+        $column += length $1;
+    }
+    my $in_pod;
+    for (; $line <= $at->{end_line}; $line++, $column = 0) {
+        my $rest = $lines->[ $line - 1 ] // return;
+        $in_pod = 1 if !$column && $rest =~ /\A=[a-zA-Z]/;
+        return ($line, $column + length $1) if !$in_pod && substr($rest, $column) =~ /\A(\s*)[^\s#]/;
+        $in_pod = 0 if $in_pod && $rest =~ /\A=cut\b/;
+    }
+    return;
+}
+
+# The place after the last character
+sub _end_of ($at, $lines) {
+    my ($last_line, $last_column, $end_line, $end_column) = $at->@{qw(last_line last_column end_line end_column)};
+    # Perl adds a ";" at the end of a file
+    my $before = $lines->[ $end_line - 1 ] // return;
+    return if substr($before, $end_column) !~ /\A[^\s#]/;
+    $before = substr $before, 0, $end_column;
+    return ($end_line, _length_of($before)) if $before =~ /\S/;
+
+    my @between = $lines->@[$last_line - 1 .. $end_line - 2];
+    substr($between[0], 0, $last_column) = ' ' x $last_column if @between;
+    if (grep { /#|\A=[a-zA-Z]/ } @between) {
+        # A comment, or a part of the last token?
+        return if grep { /\bCORE::/ } @between;
+        return if $at->{gap_line} != $last_line || substr($lines->[ $last_line - 1 ], $at->{gap_column}, $last_column - $at->{gap_column}) =~ /\S/;
+        return $between[0] =~ /\A(\s*$SIMPLE_TOKEN)\s*(?:#.*)?$/ ? ($last_line, length $1) : ();
+    }
+    while (@between) {
+        $end_line--;
+        $before = pop @between;
+        return ($end_line, _length_of($before)) if $before =~ /\S/;
+    }
+    return;
+}
+
+sub _length_of ($text) { return length($text =~ s/\s+\z//r) }
 
 sub _is_there ($operator, $lines) {
     my $line = $lines->[ $operator->{line} - 1 ] // return 0;

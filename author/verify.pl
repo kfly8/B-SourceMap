@@ -209,13 +209,16 @@ sub inserted ($before, $after, $index, $op) {
     my $spot = 0;
     $spot++ while $spot < @$before && kind($before->[$spot]) eq kind($after->[$spot]);
     for (; $spot >= 0; $spot--) {
-        if (kind($after->[$spot]) eq $op) {
-            my $outer = $spot;
-            $outer-- while $outer - 1 > $index && ($after->[$outer]{parent} // -1) == $outer - 1;
-            return if ($after->[$outer]{parent} // -1) == $index
-                && !grep { kind($before->[$_]) ne kind($after->[$_ + 1]) } $spot .. $#$before;
-        }
+        return if kind($after->[$spot]) eq $op && is_in_front($before, $after, $index, $spot);
         last if !$spot || kind($before->[$spot - 1]) ne $op;
     }
     return 'inserted elsewhere';
+}
+
+# Whether the new op is this one, in front of all that is in the op of the place
+sub is_in_front ($before, $after, $index, $spot) {
+    my $outer = $spot;
+    $outer-- while $outer - 1 > $index && ($after->[$outer]{parent} // -1) == $outer - 1;
+    return ($after->[$outer]{parent} // -1) == $index
+        && !grep { kind($before->[$_]) ne kind($after->[$_ + 1]) } $spot .. $#$before;
 }

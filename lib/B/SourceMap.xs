@@ -217,6 +217,34 @@ static bool has_condition(const token_t *token) {
     return token->is_word && listed(" if unless elsif while until for foreach ", token->text);
 }
 
+/* ---- Brackets ---- */
+
+static bool is_open(const token_t *token) { return listed(" ( [ { ", token->text); }
+static bool is_close(const token_t *token) { return listed(" ) ] } ", token->text); }
+
+/* Goes back from a bracket that closes to the one that opens. Returns FALSE when that is not there. */
+static bool to_opening(const token_t *tokens, Size_t *i) {
+    int open = 1;
+    while (open && *i > 0) {
+        --*i;
+        if (is_open(&tokens[*i])) open--;
+        else if (is_close(&tokens[*i])) open++;
+    }
+    return !open;
+}
+
+/* The first of these texts from the token on that is not in other brackets, or the count when there is none. */
+static Size_t next_of(const unit_t *unit, Size_t i, const char *texts) {
+    int depth = 0;
+    for (; i < unit->count; i++) {
+        const token_t *token = &unit->tokens[i];
+        if (!depth && listed(texts, token->text)) break;
+        if (is_open(token)) depth++;
+        else if (is_close(token)) depth--;
+    }
+    return i;
+}
+
 /* ---- Where the lexer is ---- */
 
 /* Whether the name of a file is one of the paths, or ends with one of them after a slash. */
@@ -307,8 +335,6 @@ static void add_token(pTHX_ unit_t *unit, const char *at, const char *text, STRL
  *
  * The height of a token is known when the lexer looks for the next one.
  */
-static bool is_open(const token_t *token) { return listed(" ( [ { ", token->text); }
-static bool is_close(const token_t *token) { return listed(" ) ] } ", token->text); }
 
 static bool starts_quote(const token_t *token) {
     return listed(token->is_word ? " q qq qw qx qr m s y tr " : token->is_infix ? "" : " / // < << ", token->text);
@@ -347,14 +373,31 @@ static void settle_quote(pTHX_ unit_t *unit) {
 /* For the lexer a statement also starts after the block of first { ... } @list, but then the function is still in the stack. */
 static bool starts_statement(const token_t *tokens, Size_t i) {
     const U32 depth = tokens[i].depth;
-    int open = 1;
     if (!tokens[i].is_first) return FALSE;
     if (tokens[i].is_word && listed(" or and xor cmp eq ne lt gt le ge isa ", tokens[i].text)) return FALSE;
     if (!tokens[i].is_word && tokens[i].is_infix && !listed(" $ @ % & * ! \\ ~ + - ++ -- < << / // ( [ { ; ", tokens[i].text)) return FALSE;
     if (!i || *tokens[i - 1].text != '}') return TRUE;
-    for (i--; open && i > 0;) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
-    if (open || !i || listed(" ; : { } ", tokens[i - 1].text)) return TRUE;
+    i--;
+    if (!to_opening(tokens, &i) || !i || listed(" ; : { } ", tokens[i - 1].text)) return TRUE;
     return depth <= tokens[i - 1].depth;
+}
+
+/* The first token of the operand before the operator, or the operator when that is not known. */
+static Size_t start_of_operand(const token_t *tokens, Size_t operator, U32 depth) {
+    Size_t start = operator, i = operator;
+    while (i > 0) {
+        U32 height = tokens[--i].depth;
+        if (is_close(&tokens[i])) {
+            if (!to_opening(tokens, &i)) return operator;
+            /* On top of the "{" of a block the parser puts something at once, and takes all of it away after the "}". */
+            if (tokens[i].depth < height) height = tokens[i].depth;
+        }
+        else if (is_open(&tokens[i])) height = 0;
+        if (height < depth) break;
+        start = i;
+        if (starts_statement(tokens, i)) break;
+    }
+    return start;
 }
 
 /* A ? B : C, or A OPERATOR B: the operator is one above A, and all that follows is higher. */
@@ -362,7 +405,7 @@ static expression_t expression_now(pTHX_ const unit_t *unit) {
     const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
     const token_t *tokens = unit->tokens;
     expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
-    Size_t start = unit->count, i, operator;
+    Size_t start = unit->count, operator;
     /* The parser holds the token after the expression, but not at the end of a string eval. The hooks do not tell of
      * CORE::if, nor of the x of x3. */
     if (start && !tokens[start - 1].depth) {
@@ -372,19 +415,7 @@ static expression_t expression_now(pTHX_ const unit_t *unit) {
     while (start && tokens[start - 1].depth > depth + 1) start--;
     if (!start || tokens[start - 1].depth != depth + 1) return found;
     operator = --start;
-    for (i = start; i > 0; start = i) {
-        U32 height = tokens[--i].depth;
-        if (is_close(&tokens[i])) {
-            int open = 1;
-            while (open && i > 0) { i--; if (is_open(&tokens[i])) open--; else if (is_close(&tokens[i])) open++; }
-            if (open) return found;
-            /* On top of the "{" of a block the parser puts something at once, and takes all of it away after the "}". */
-            if (tokens[i].depth < height) height = tokens[i].depth;
-        }
-        else if (is_open(&tokens[i])) height = 0;
-        if (height < depth) break;
-        if (starts_statement(tokens, i)) { start = i; break; }
-    }
+    start = start_of_operand(tokens, operator, depth);
     if (start == operator) return found;
     if (start) {
         const token_t *before = &tokens[start - 1];
@@ -414,25 +445,37 @@ static int on_word(pTHX_ char *word, STRLEN length, OP **op) {
     return previous_keyword_plugin(aTHX_ word, length, op);
 }
 
+/* The operator at the start of what the lexer sees, which may be longer. */
+static const char *infix_in(const char *run, STRLEN length) {
+    const char *const *operator;
+    for (operator = infix_operators; *operator; operator++) {
+        const STRLEN size = strlen(*operator);
+        if (size <= length && memEQ(run, *operator, size)) return *operator;
+    }
+    return NULL;
+}
+
+static void add_infix(pTHX_ unit_t *unit, const char *at, const char *run, STRLEN length) {
+    const char *end = PL_parser->bufend, *text;
+    const bool is_operator = PL_parser->expect == XOPERATOR;
+    const bool before_digit = at + 1 < end && isDIGIT(at[1]);
+    /* POD */
+    if (PL_parser->expect == XSTATE && *at == '=' && at + 1 < end && isALPHA(at[1]) && !PLACE_COLUMN(place_of(aTHX_ at))) return;
+    /* A number */
+    if (!is_operator && before_digit && *at == '.') return;
+    /* (0) x3 is an operator and a number, though it looks like a word. */
+    if (is_operator && before_digit && *at == 'x') { add_token(aTHX_ unit, at, "x", 1, TRUE); return; }
+    text = at + length <= end && memEQ(at, run, length) ? infix_in(run, length) : NULL;
+    if (text) add_token(aTHX_ unit, at, text, strlen(text), FALSE);
+}
+
 static STRLEN on_infix(pTHX_ char *run, STRLEN length, struct Perl_custom_infix **definition) {
     unit_t *unit = current_unit(aTHX);
     if (unit && in_quote(aTHX)) settle_quote(aTHX_ unit);
     else if (unit) {
-        const char *at = after_space(aTHX_ PL_parser->bufptr), *end = PL_parser->bufend;
-        const bool is_pod = PL_parser->expect == XSTATE && *at == '=' && at + 1 < end && isALPHA(at[1]) && !PLACE_COLUMN(place_of(aTHX_ at));
+        const char *at = after_space(aTHX_ PL_parser->bufptr);
         settle(aTHX_ unit, place_of(aTHX_ at));
-        /* (0) x3 is an operator and a number, though it looks like a word. */
-        if (is_pod) NOOP;
-        /* A number */
-        else if (PL_parser->expect != XOPERATOR && at + 1 < end && *at == '.' && isDIGIT(at[1])) NOOP;
-        else if (PL_parser->expect == XOPERATOR && at + 1 < end && *at == 'x' && isDIGIT(at[1])) add_token(aTHX_ unit, at, "x", 1, TRUE);
-        else if (at + length <= end && memEQ(at, run, length)) {
-            const char *const *operator;
-            for (operator = infix_operators; *operator; operator++) {
-                STRLEN size = strlen(*operator);
-                if (size <= length && memEQ(run, *operator, size)) { add_token(aTHX_ unit, at, *operator, size, FALSE); break; }
-            }
-        }
+        add_infix(aTHX_ unit, at, run, length);
     }
     return previous_infix_plugin(aTHX_ run, length, definition);
 }
@@ -476,6 +519,15 @@ static int looseness(const char *text) {
     return 0;
 }
 
+/* Which of two operators that are equally deep has the other one in its operand. */
+static SSize_t outer_of(const unit_t *unit, SSize_t found, SSize_t next) {
+    int difference;
+    if (found == NO_TOKEN) return next;
+    if (found == AMBIGUOUS) return found;
+    difference = looseness(unit->tokens[next].text) - looseness(unit->tokens[found].text);
+    return !difference ? AMBIGUOUS : difference > 0 ? next : found;
+}
+
 /*
  * The token of the list between two operands. Behind the left operand come the ends of its own
  * brackets, and before the right one the starts of its own: the operator is where the depth is
@@ -487,13 +539,27 @@ static SSize_t token_between(const unit_t *unit, place_t left_last, place_t righ
     Size_t i;
     for (i = token_from(unit, left_last); i < unit->count && unit->tokens[i].end <= right_first; i++) {
         const token_t *token = &unit->tokens[i];
-        if (listed(" ( [ { ", token->text)) { depth++; continue; }
-        if (listed(" ) ] } ", token->text)) { if (--depth < least) { least = depth; found = NO_TOKEN; } continue; }
-        if (depth > least || !(token->is_word || token->is_infix) || !listed(texts, token->text)) continue;
-        if (found >= 0 && looseness(token->text) == looseness(unit->tokens[found].text)) found = AMBIGUOUS;
-        else if (found == NO_TOKEN || (found >= 0 && looseness(token->text) > looseness(unit->tokens[found].text))) found = i;
+        if (is_open(token)) depth++;
+        else if (is_close(token)) depth--;
+        else if (depth == least && (token->is_word || token->is_infix) && listed(texts, token->text)) found = outer_of(unit, found, i);
+        if (depth < least) { least = depth; found = NO_TOKEN; }
     }
     return found;
+}
+
+/* Whether the parentheses that open at the token hold the whole condition, and close before the block. */
+static bool holds(const unit_t *unit, Size_t open, reach_t condition, reach_t block) {
+    const Size_t close = next_of(unit, open + 1, " ) ] } ");
+    if (close == unit->count || unit->tokens[close].start < condition.last) return FALSE;
+    return !block.known || block.first >= unit->tokens[close].end;
+}
+
+/* The keyword before the "(", when these are the parentheses of the condition. In for (START; CONDITION; STEP) a semicolon
+ * is before that. */
+static SSize_t keyword_before(const unit_t *unit, Size_t open, int semicolons, reach_t condition, reach_t block) {
+    const bool is_for = unit->tokens[open - 1].text[0] == 'f';
+    if (semicolons != is_for) return NO_TOKEN;
+    return is_for || holds(unit, open, condition, block) ? (SSize_t)open - 1 : NO_TOKEN;
 }
 
 /* The keyword of KEYWORD (CONDITION) BLOCK: the one whose parentheses hold the whole condition,
@@ -503,71 +569,57 @@ static SSize_t keyword_around(const unit_t *unit, reach_t condition, reach_t blo
     Size_t i = token_from(unit, condition.first);
     int depth = 0, semicolons = 0;
     while (i-- > 0) {
-        const char *text = tokens[i].text;
         if (tokens[i].end > condition.first) continue;
-        if (listed(" ) ] } ", text)) depth++;
-        else if (listed(" ( [ { ", text)) {
-            Size_t close; int inside = 1;
-            if (depth) { depth--; continue; }
-            if (*text == '(' && i && has_condition(&tokens[i - 1])) {
-                /* for (START; CONDITION; STEP) */
-                if (semicolons != (tokens[i - 1].text[0] == 'f')) return NO_TOKEN;
-                if (semicolons) return i - 1;
-                for (close = i + 1; close < unit->count; close++) {
-                    if (listed(" ( [ { ", tokens[close].text)) inside++;
-                    else if (listed(" ) ] } ", tokens[close].text) && !--inside) break;
-                }
-                if (close == unit->count || tokens[close].start < condition.last || (block.known && block.first < tokens[close].end)) return NO_TOKEN;
-                return i - 1;
-            }
-            semicolons = 0;
-        }
-        else if (!depth && *text == ';') semicolons++;
+        if (is_close(&tokens[i])) depth++;
+        else if (is_open(&tokens[i]) && depth) depth--;
+        else if (*tokens[i].text == '(' && i && has_condition(&tokens[i - 1])) return keyword_before(unit, i, semicolons, condition, block);
+        else if (is_open(&tokens[i])) semicolons = 0;
+        else if (*tokens[i].text == ';' && !depth) semicolons++;
     }
     return NO_TOKEN;
 }
 
+static bool is_logic(const OP *op) { return op->op_type == OP_AND || op->op_type == OP_OR; }
+
 static SSize_t find_token(const OP *op, const unit_t *unit, reach_t left, reach_t right, bool quoted) {
-    const bool is_logic = op->op_type == OP_AND || op->op_type == OP_OR;
+    const bool has_both = left.known && right.known;
+    /* BODY if CONDITION: the condition is the first operand, but comes later in the source. */
+    const bool is_after = has_both && right.first < left.first;
     SSize_t found = NO_TOKEN;
-    if (left.known && right.known) {
-        /* BODY if CONDITION: the condition is the first operand, but comes later in the source. */
-        if (right.first < left.first) found = is_logic ? token_between(unit, right.last, left.first, " if unless while until ") : NO_TOKEN;
-        else found = token_between(unit, left.last, right.first, texts_of(op->op_type));
-    }
-    if (found == NO_TOKEN && left.known && (is_logic || op->op_type == OP_COND_EXPR)) found = keyword_around(unit, left, right);
+    if (is_after && is_logic(op)) found = token_between(unit, right.last, left.first, " if unless while until ");
+    else if (has_both && !is_after) found = token_between(unit, left.last, right.first, texts_of(op->op_type));
+    if (found != NO_TOKEN) return found;
+    if (left.known && (is_logic(op) || op->op_type == OP_COND_EXPR)) found = keyword_around(unit, left, right);
+    if (found != NO_TOKEN) return found;
     /* "a $b" is a concatenation, and has no operator. */
-    if (found == NO_TOKEN && (quoted || (op->op_type == OP_CONCAT && (left.quoted || right.quoted)))) found = IN_QUOTE;
-    return found;
+    return quoted || (op->op_type == OP_CONCAT && (left.quoted || right.quoted)) ? IN_QUOTE : NO_TOKEN;
+}
+
+/* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION. The parser puts something on top of the first "(" at once. */
+static bool has_parentheses(const unit_t *unit, SSize_t token) {
+    const token_t *tokens = unit->tokens;
+    if ((Size_t)token + 1 >= unit->count) return FALSE;
+    return *tokens[token].text == 'e' || (tokens[token].is_first && tokens[token + 1].depth > tokens[token].depth + 1);
 }
 
 /* The condition of the keyword or the "?" at the token. */
 static range_t condition_of(const unit_t *unit, SSize_t token, expression_t expression) {
     const token_t *tokens = unit->tokens;
-    const char *text = tokens[token].text;
     range_t found = { FALSE, FALSE, 0, 0, 0 };
-    Size_t i;
-    int depth = 0;
-    if (*text == '?') { found = expression.range; found.before = tokens[token].start; return found; }
+    Size_t i = token;
+    if (*tokens[token].text == '?') { found = expression.range; found.before = tokens[token].start; return found; }
     if (!has_condition(&tokens[token])) return found;
-    i = token + 1;
-    found.after = tokens[token].end;
-    /* KEYWORD (CONDITION) BLOCK, and not BODY KEYWORD CONDITION; The parser puts something on top of the first "(" at once. */
-    if (*text == 'e' || (tokens[token].is_first && i < unit->count && tokens[i].depth > tokens[token].depth + 1)) {
-        found.after = tokens[i++].end;
-        if (*text == 'f') {
-            for (; i < unit->count && (depth || *tokens[i].text != ';'); i++) {
-                if (listed(" ( [ { ", tokens[i].text)) depth++; else if (listed(" ) ] } ", tokens[i].text)) depth--;
-            }
-            if (i == unit->count) return found;
-            found.after = tokens[i++].end;
-        }
+    if (has_parentheses(unit, token)) {
+        i++;
+        /* for (START; CONDITION; STEP) */
+        if (*tokens[token].text == 'f') i = next_of(unit, i + 1, " ; ");
+        if (i == unit->count) return found;
     }
-    for (; i < unit->count; i++) {
-        if (listed(" ( [ { ", tokens[i].text)) depth++;
-        else if (!depth && listed(" ) ] } ; ", tokens[i].text)) { found.before = tokens[i].start; found.known = TRUE; break; }
-        else if (listed(" ) ] } ", tokens[i].text)) depth--;
-    }
+    found.after = tokens[i].end;
+    i = next_of(unit, i + 1, " ) ] } ; ");
+    if (i == unit->count) return found;
+    found.before = tokens[i].start;
+    found.known = TRUE;
     return found;
 }
 
@@ -614,43 +666,66 @@ static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_
     if (whole.known) (void)hv_stores(result, "near", newSVuv(PLACE_LINE(whole.first)));
 }
 
+/* Adds an operator, which is described later. */
+static HV *new_result(pTHX_ const OP *op, SSize_t parent) {
+    HV *result = newHV();
+    (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
+    (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
+    /* The nearest operator around this one, as an index of the recording.results. */
+    if (parent >= 0) (void)hv_stores(result, "parent", newSViv(parent));
+    av_push(recording.results, newRV_noinc((SV *)result));
+    return result;
+}
+
+static void extend(reach_t *whole, reach_t part) {
+    if (part.quoted) whole->quoted = TRUE;
+    if (!part.known) return;
+    if (!whole->known || part.first < whole->first) whole->first = part.first;
+    if (!whole->known || part.last > whole->last) whole->last = part.last;
+    whole->known = TRUE;
+}
+
+/* An op made of others is made late, when the lexer has already read on. So this is only for one whose operands have no place. */
+static reach_t own_reach(const OP *op, const entry_t *entry, reach_t reach) {
+    if (!entry->op || is_added(op)) return reach;
+    reach.known = TRUE;
+    reach.quoted = entry->quoted;
+    reach.first = reach.last = entry->at;
+    return reach;
+}
+
+/* s/PATTERN/EXPRESSION/e does not have the expression as an operand. */
+static const OP *replacement_of(const OP *op) { return op->op_type == OP_SUBST ? cPMOPx(op)->op_pmreplrootu.op_pmreplroot : NULL; }
+
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
 static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0 };
+    static const entry_t no_entry = { NULL, 0, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE } };
     reach_t whole = nothing, operands[2] = { nothing, nothing };
     const entry_t *entry = entry_of(op);
-    const expression_t none = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
-    const bool mine = entry->op && entry->unit == unit;
-    const bool wanted = texts_of(op->op_type) && !is_implicit(op);
     const OP *written = without_implicit_topic(aTHX_ op);
+    const OP *kid = !written && (op->op_flags & OPf_KIDS) ? cUNOPx(op)->op_first : NULL;
+    const OP *replacement = replacement_of(op);
     HV *result = NULL;
-    if (wanted) {
-        result = newHV();
-        (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
-        (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
-        /* The nearest operator around this one, as an index of the recording.results. */
-        if (parent >= 0) (void)hv_stores(result, "parent", newSViv(parent));
-        av_push(recording.results, newRV_noinc((SV *)result));
+    int i;
+    if (entry->unit != unit) entry = &no_entry;
+    if (texts_of(op->op_type) && !is_implicit(op)) {
+        result = new_result(aTHX_ op, parent);
         parent = av_top_index(recording.results);
     }
     if (written) whole = report(aTHX_ written, unit, parent);
-    else if (op->op_flags & OPf_KIDS) {
-        const OP *kid; int i = 0;
-        for (kid = cUNOPx(op)->op_first; kid; kid = OpSIBLING(kid), i++) {
-            reach_t reach = report(aTHX_ kid, unit, parent);
-            if (i < 2) operands[i] = reach;
-            if (reach.quoted) whole.quoted = TRUE;
-            if (!reach.known) continue;
-            if (!whole.known || reach.first < whole.first) whole.first = reach.first;
-            if (!whole.known || reach.last > whole.last) whole.last = reach.last;
-            whole.known = TRUE;
-        }
+    for (i = 0; kid; kid = OpSIBLING(kid), i++) {
+        const reach_t reach = report(aTHX_ kid, unit, parent);
+        if (i < 2) operands[i] = reach;
+        extend(&whole, reach);
     }
-    /* s/PATTERN/EXPRESSION/e keeps the expression elsewhere. It is inside of a quote. */
-    if (op->op_type == OP_SUBST && cPMOPx(op)->op_pmreplrootu.op_pmreplroot) (void)report(aTHX_ cPMOPx(op)->op_pmreplrootu.op_pmreplroot, unit, parent);
-    /* An op made of others is made late, when the lexer has already read on: only the others count. */
-    if (!whole.known && mine && !is_added(op)) { whole.known = TRUE; whole.quoted = entry->quoted; whole.first = whole.last = entry->at; }
-    if (wanted) describe(aTHX_ result, &recording.units[unit], find_token(op, &recording.units[unit], operands[0], operands[1], mine && entry->quoted), whole, mine ? entry->expression : none);
+    /* This is inside of a quote. */
+    if (replacement) (void)report(aTHX_ replacement, unit, parent);
+    if (!whole.known) whole = own_reach(op, entry, whole);
+    if (result) {
+        const unit_t *source = &recording.units[unit];
+        describe(aTHX_ result, source, find_token(op, source, operands[0], operands[1], entry->quoted), whole, entry->expression);
+    }
     return whole;
 }
 
@@ -668,46 +743,58 @@ static place_t before_lookahead(pTHX_ const unit_t *unit, place_t now) {
     return column <= end_column ? token->start : now;
 }
 
+/* How far the lexer has read, outside of a quote. */
+static place_t place_now(pTHX_ unit_t *unit) {
+    const char *at = PL_parser->bufptr;
+    const bool looked_ahead = PL_parser->yychar != NO_LOOKAHEAD;
+    place_t now;
+    /* The lexer makes some ops itself, in the middle of a token. The line number is the one
+     * of the token then, but bufptr still is where the lexer started to look for it. */
+    if (!looked_ahead && PL_parser->oldbufptr == at) at = after_space(aTHX_ at);
+    now = place_of(aTHX_ at);
+    if (!looked_ahead) {
+        const place_t start = place_of(aTHX_ after_space(aTHX_ PL_parser->oldbufptr));
+        const token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
+        /* Not a token that a hook was called for */
+        if (!last || (start > last->start && start >= last->end)) { settle(aTHX_ unit, start); (void)add_value(aTHX_ unit, start); }
+    }
+    /* The lexer only moves forward. After a quote of several lines the line number does not. */
+    if (now > unit->last_seen) unit->last_seen = now; else now = unit->last_seen;
+    return looked_ahead ? before_lookahead(aTHX_ unit, now) : now;
+}
+
+/* Whether the parser has just read A ? B : C or A OPERATOR B, and makes the op of it. */
+static bool completes_expression(pTHX_ int type) {
+    /* $x < $y may go on with < $z. The parser has put it together when it makes the op. */
+    const int length = type == OP_COND_EXPR ? 5 : is_comparison(type) ? 1 : 3;
+    return PL_parser->yylen == length && texts_of(type);
+}
+
 static OP *on_check(pTHX_ OP *op, int type) {
     unit_t *unit = current_unit(aTHX);
     OP *checked;
-    entry_t *entry;
-    U32 unit_index; place_t now; bool quoted;
-    expression_t expression = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
+    entry_t *entry, made;
     if (!unit) return previous_check[type](aTHX_ op);
-    unit_index = unit - recording.units;
-    quoted = in_quote(aTHX);
+    Zero(&made, 1, entry_t);
+    made.unit = unit - recording.units;
+    made.quoted = in_quote(aTHX);
     /* What is made from a quote belongs to the last place seen outside of it. */
-    if (quoted) { now = unit->last_seen; settle_quote(aTHX_ unit); }
+    if (made.quoted) { made.at = unit->last_seen; settle_quote(aTHX_ unit); }
     else {
-        const char *at = PL_parser->bufptr;
-        const bool looked_ahead = PL_parser->yychar != NO_LOOKAHEAD;
-        /* The lexer makes some ops itself, in the middle of a token. The line number is the one
-         * of the token then, but bufptr still is where the lexer started to look for it. */
-        if (!looked_ahead && PL_parser->oldbufptr == at) at = after_space(aTHX_ at);
-        now = place_of(aTHX_ at);
-        if (!looked_ahead) {
-            const place_t start = place_of(aTHX_ after_space(aTHX_ PL_parser->oldbufptr));
-            const token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
-            /* Not a token that a hook was called for */
-            if (!last || (start > last->start && start >= last->end)) { settle(aTHX_ unit, start); (void)add_value(aTHX_ unit, start); }
-        }
-        /* $x < $y may go on with < $z. The parser has put it together when it makes the op. */
-        if (PL_parser->yylen == (type == OP_COND_EXPR ? 5 : is_comparison(type) ? 1 : 3) && texts_of(type)) expression = expression_now(aTHX_ unit);
-        /* The lexer only moves forward. After a quote of several lines the line number does not. */
-        if (now > unit->last_seen) unit->last_seen = now; else now = unit->last_seen;
-        if (looked_ahead) now = before_lookahead(aTHX_ unit, now);
+        made.at = place_now(aTHX_ unit);
+        if (completes_expression(aTHX_ type)) made.expression = expression_now(aTHX_ unit);
     }
-    entry = remember(op); entry->unit = unit_index; entry->quoted = quoted; entry->at = now; entry->expression = expression;
+    entry = remember(op); made.op = op; *entry = made;
     checked = previous_check[type](aTHX_ op);
-    if (checked && checked != op) { 
-        entry = remember(checked); entry->unit = unit_index; entry->quoted = quoted; entry->at = now;
+    if (checked && checked != op) {
+        entry = remember(checked); made.op = checked;
         /* $x = $y + 1 becomes the "add", which is not new */
-        if (expression.range.known) entry->expression = expression;
+        if (!made.expression.range.known) made.expression = entry->expression;
+        *entry = made;
     }
     /* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
-    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, unit_index, -1);
-    if (type == OP_LEAVEEVAL) recording.units[unit_index].parser = NULL;
+    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, made.unit, -1);
+    if (type == OP_LEAVEEVAL) recording.units[made.unit].parser = NULL;
     return checked;
 }
 
