@@ -51,7 +51,7 @@ The operator between two operands is the token that
 If more than one is left the answer is "ambiguous", never a guess. `if (...) { ... }` has no token between
 its operands: it is the keyword before the parentheses that hold the whole condition.
 
-## Where a condition is
+## Where a condition or an expression is
 
 The condition of `if (...)` is between two parentheses. The one of `? :` has nothing in front that tells where
 it starts: `return $x ? 1 : 2` and `defined $x ? 1 : 2` are not the same. Only the parser knows, in its stack:
@@ -64,6 +64,9 @@ return  $x  ==  1  ?  2  :  3        when the op of ? : is made:   return  [$x =
 The number is the height of the stack with this token on top. The condition is at the height below the one of
 the `?`. So it starts with the first token before the `?` that was put there or higher, with all of them higher
 in between. A pair of brackets counts as one token.
+
+The same works for `$x == 1 && $y`, and any other operator with its operands. The end is where the token starts that
+the parser has read ahead, to know that the expression is complete.
 
 - The height of a token is only known when the lexer looks for the next one.
 - Strings, numbers and names such as `Foo::bar` have no hook. The op that the lexer makes for them tells of them.

@@ -28,12 +28,11 @@ sub stop ($class) {
         next if $operator->{unknown} || !defined $operator->{line};
         my $lines = $lines{ $operator->{file} } //= _read_lines($operator->{file});
         if (_is_there($operator, $lines)) {
-            my $condition = _trimmed($operator->{text}, (delete $operator->{condition} // next), $lines);
-            $operator->{condition} = $condition if $condition;
+            _trim($operator, $lines);
             next;
         }
         # A "#line" may claim a place that is not the real one.
-        delete $operator->@{qw(line column text condition)};
+        delete $operator->@{qw(line column text condition expression)};
         $operator->{unknown} = 'other text';
     }
     return $found;
@@ -45,10 +44,21 @@ sub _read_lines ($path) {
     return [<$in>];
 }
 
-# The place of a condition, which is all there is between two others, without the space and the comments
+# The ranges of an operator, or none of those that are not sure
+sub _trim ($operator, $lines) {
+    for my $name (grep { $operator->{$_} } qw(condition expression)) {
+        # A keyword and its parentheses are always known
+        my $is_sure = $name eq 'condition' && $operator->{text} ne '?';
+        my $range   = _trimmed((delete $operator->{$name}), $is_sure, $lines);
+        $operator->{$name} = $range if $range;
+    }
+    return;
+}
+
+# The place of a condition or an expression, which is all there is between two others, without the space and the comments
 # around it. Returns nothing when this is not sure.
-sub _trimmed ($text, $places, $lines) {
-    my ($line, $column, $first_line, $first_column, $end_line, $end_column, $is_after_name) = @$places;
+sub _trimmed ($places, $is_sure, $lines) {
+    my ($line, $column, $first_line, $first_column, $last_line, $last_column, $end_line, $end_column, $is_after_name) = @$places;
     ($line, $column) = (1, 0) if !$line;
     if ($is_after_name) {
         substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*)/ or return;
@@ -65,24 +75,22 @@ sub _trimmed ($text, $places, $lines) {
     }
     # The lexer does not tell of CORE::die. When it is in front of the first token, it could be a part of
     # the condition. When it is not, the token before it could be none.
-    return if $text ne '?' ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
+    return if $is_sure ? 0 : $first_line ? $line != $first_line || $column != $first_column : substr($lines->[ $line - 1 ], $column) !~ /\A["`<]/;
 
     # Perl adds a ";" at the end of a file
     my $before = $lines->[ $end_line - 1 ] // return;
-    return if substr($before, $end_column) !~ /\A[?;)\]}]/;
+    return if substr($before, $end_column) !~ /\A[^\s#]/;
     $before = substr $before, 0, $end_column;
-    my $is_earlier;
-    while ($before !~ /\S/) {
-        return if --$end_line < $line;
-        ($before, $is_earlier) = ($lines->[ $end_line - 1 ], 1);
+    if ($before =~ /\S/) { $end_column = length($before =~ s/\s+\z//r) }
+    else {
+        # There may be comments in between, so this has to recognize the last token
+        substr($lines->[ $last_line - 1 ], $last_column) =~ /\A(\s*(?:[)\]}]|[\$\@%&]?\w+(?:::\w+)*|'[^'\\]*'|"[^"\\]*"))\s*(?:#.*)?$/ or return;
+        ($end_line, $end_column) = ($last_line, $last_column + length $1);
     }
-    # A comment, or a part of the condition?
-    return if $is_earlier && $before =~ /#|\A=cut\b/;
-    $end_column = length($before =~ s/\s+\z//r);
     return if $line == $end_line && $column >= $end_column;
     my @inside = $lines->@[$line - 1 .. $end_line - 1];
     substr($inside[-1], $end_column) = '';
-    return if $text eq '?' && substr(join('', @inside), $column) =~ /\bCORE::/;
+    return if !$is_sure && substr(join('', @inside), $column) =~ /\bCORE::/;
     return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
 }
 
@@ -105,32 +113,30 @@ B::SourceMap - Find where in the source each operator of the optree came from
 
 With this F<Price.pm>:
 
-    1  package Price;
-    2  use v5.38;
-    3
-    4  sub discounted ($price, $member, $coupon) {
-    5      # Members, and big orders with a coupon
-    6      if ($member || $coupon && $price >= 5000) { return $price * 0.9 }
-    7      return $price;
-    8  }
+    package Price;
+    use v5.38;
+
+    sub shipping ($total, $is_member) {
+        return 0 if $is_member && $total >= 5000;
+        return 500;
+    }
 
 this program:
 
+    use v5.38;
     use B::SourceMap;
 
     my $operators = B::SourceMap->record('Price.pm', sub { require Price });
 
-    for my $operator (grep { !$_->{unknown} } @$operators) {
-        printf "%d:%-3d %-3s %s\n", $operator->@{qw(line column text op)};
+    for my $operator (@$operators) {
+        say "line $operator->{line}, column $operator->{column}: $operator->{text}";
     }
 
-prints where each operator is, and the op that perl made of it:
+prints:
 
-    6:4   if  and
-    6:16  ||  or
-    6:27  &&  and
-    6:37  >=  ge
-    6:62  *   multiply
+    line 5, column 13: if
+    line 5, column 27: &&
+    line 5, column 37: >=
 
 =head1 DESCRIPTION
 
@@ -141,20 +147,18 @@ exact place in the source, for operators such as C<&&>, C<==>, C<+>, C<? :> and 
 =head2 Why not B?
 
 L<B> tells everything about the ops, and this module does not replace it. But for B, the C<if> and
-the C<&&> above are the same thing: an C<and>, on line 6. The two together, from F<eg/with-b.pl>:
+the C<&&> above are the same thing: an C<and>, on line 5. The two together, from F<eg/with-b.pl>:
 
-    and                B: line 6   B::SourceMap: if at 6:4
-      or               B: line 6   B::SourceMap: || at 6:16
-        and            B: line 6   B::SourceMap: && at 6:27
-          ge           B: line 6   B::SourceMap: >= at 6:37
-      multiply         B: line 6   B::SourceMap: * at 6:62
+    and      B: line 5   B::SourceMap: line 5, column 13: if
+      and    B: line 5   B::SourceMap: line 5, column 27: &&
+        ge   B: line 5   B::SourceMap: line 5, column 37: >=
 
 =over 4
 
 =item * To look at the ops of a sub, use L<B::Concise>.
 
 =item * To get code from the ops, use L<B::Deparse>. It writes new code that does the same: here
-C<||> becomes C<or>, and the comment is gone.
+C<&&> becomes C<and>, and comments are gone.
 
 =item * When the line is enough, use L<B>.
 
@@ -165,12 +169,11 @@ C<||> becomes C<or>, and the comment is gone.
 =head2 What it is good for
 
 A tool can change one operator and leave the rest of the source alone. This is what mutation testing
-needs, to see whether the tests notice. From F<eg/mutants.pl>:
+needs, to see whether the tests notice, as L<Test2::Mutation> does. From F<eg/mutants.pl>:
 
-    6:16    if ($member && $coupon && $price >= 5000) { return $price * 0.9 }
-    6:27    if ($member || $coupon || $price >= 5000) { return $price * 0.9 }
-    6:37    if ($member || $coupon && $price > 5000) { return $price * 0.9 }
-    6:62    if ($member || $coupon && $price >= 5000) { return $price / 0.9 }
+    return 0 unless $is_member && $total >= 5000;
+    return 0 if $is_member || $total >= 5000;
+    return 0 if $is_member && $total > 5000;
 
 Others could tell which part of a condition the tests never made true, which operator gave a warning,
 or draw the value of each operand below a failed assertion.
@@ -209,11 +212,16 @@ there, which is not always what the op does: perl compiles C<return if !$x> into
 
 =item condition
 
-    { line => 6, column => 8, end_line => 6, end_column => 41 }
+    { line => 5, column => 16, end_line => 5, end_column => 44 }
 
 Where the condition of a C<? :> or of a keyword is, without the parentheses of C<if (...)>. The end is
 the place after its last character. This is missing in the few cases when it is not sure, such as a
-comment between the condition and its end.
+comment at its end.
+
+=item expression
+
+The same for all of the operator with its operands, for the infix ones and C<? :>. What is in front of the
+operator in there is the left operand, or the condition.
 
 =item parent
 

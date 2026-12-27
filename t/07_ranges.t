@@ -6,8 +6,8 @@ use B::SourceMap;
 
 my $START = 'no strict; sub f; sub g; sub h(&@); my ($x, $y, %h, @l); sub { ';
 
-# The source of the condition of the operator at this place, or nothing
-sub condition_at ($code, $place) {
+# The source of the condition of the operator at this place, or of all of the expression, or nothing
+sub source_at ($name, $code, $place) {
     my $path = write_module($code);
     local $SIG{__WARN__} = sub { };
     my @lines  = map { "$_\n" } split /\n/, $code, -1;
@@ -16,16 +16,28 @@ sub condition_at ($code, $place) {
     my ($operator) = grep { !$_->{unknown} && $_->{line} == $line && $_->{column} == $column } B::SourceMap->record($path, sub { require $path })->@*;
     return 'no operator' if !$operator;
     my ($end_line, $end_column);
-    ($line, $column, $end_line, $end_column) = ($operator->{condition} // return)->@{qw(line column end_line end_column)};
+    ($line, $column, $end_line, $end_column) = ($operator->{$name} // return)->@{qw(line column end_line end_column)};
     substr($lines[$end_line - 1], $end_column) = '';
     return substr join('', @lines[$line - 1 .. $end_line - 1]), $column;
 }
+
+sub condition_at (@where) { return source_at('condition', @where) }
 
 sub condition ($before, $condition, $after, $text) {
     my $context = context();
     my $code    = "$START$before$condition$after }";
     my $place   = $text eq '?' ? index($code, '?', length "$START$before$condition") : rindex("$START$before", $text);
     is condition_at($code, $place), $condition, "$before$condition$after" =~ s/\n/\\n/gr;
+    $context->release;
+}
+
+# The operator is the one between <<< and >>>
+sub expression ($before, $expression, $after) {
+    my $context = context();
+    my $code    = "$START$before$expression$after }";
+    my $place   = index $code, '<<<';
+    s/<<<(.+?)>>>/$1/ for $code, $expression;
+    is source_at('expression', $code, $place), $expression, "$before$expression$after" =~ s/\n/\\n/gr;
     $context->release;
 }
 
@@ -64,10 +76,27 @@ subtest 'keywords' => sub {
 };
 
 subtest 'not when it is not sure' => sub {
-    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x # or not\n ? 1 : 2";
+    is condition_at("$START$_ }", length($START) + index $_, '?'), undef, s/\n/\\n/r for 'CORE::die $x ? 1 : 2', 'return CORE::length($x) ? 1 : 2', 'sort g $x ? @l : 1', "return \$x && q(a # b) # or not\n ? 1 : 2";
     is condition_at("$START$_", length($START) + index $_, 'if'), undef, s/\n/\\n/gr for "print <<A if \$x\na\nA\n}", "if (f(<<A)\na\nA\n) { 1 } }", "f <<A if \$x\na\nA\n}";
     is condition_at("$START if (\$x << 2\n) { 1 } }", length("$START ")), '$x << 2', 'though it is not a here-document';
-    is condition_at("$START \$x && \$y }", length("$START \$x ")), undef, 'nor for the other operators';
+};
+
+subtest 'operators with their operands' => sub {
+    for my $around (['', ''], ['return ', ';'], ['g ', ';'], ['g 1, ', ', 2'], ['$x = ', ' if $y'], ['$x || ', ' || $y'], ['$x // ', ''], ['(1, ', ')'], ['print {$x} ', ''],
+        ['if ($x) { 1 } ', ''], ['not ', ' or $y'], ['$x ? ', ' : 1'], ['$x ? 1 : ', ''], ['[', ']'], ['$h{', '}'], ['if (', ') { 1 }']) {
+        expression $around->[0], $_, $around->[1]
+            for '$x <<<&&>>> $y', '$x && f($y) <<<&&>>> "a$x"', '!$x <<<&&>>> defined $y', "'a' eq \$x <<<&&>>> \$y == 1", '-$x->{a}[0] <<<&&>>> [1, $y]', '$x <<<==>>> 1 + $y', '1 <<<+>>> $x * 2',
+            '$x * 2 <<<->>> $y', "'a' <<<.>>> \$x", '$x->m(1) <<<lt>>> q(b)', "\$x # not &&\n <<<&&>>> \$y", 'wantarray <<<&&>>> $x';
+    }
+    expression '$x = -', '$x <<<**>>> 2',             ' * $y';
+    expression '$x = ',  '(1 + $x) <<<*>>> ($y - 1)', '';
+    expression '',       'g (1 + $x) <<<*>>> ($y - 1)', '';
+    expression '',       '$x = 1 <<<and>>> g $x, 1',  ' or $y';
+    expression '',       '$x <<<||=>>> $y && 1',      ' if $y';
+    expression 'g ',     '$x <<<?>>> $y : $x || 1',   ', 2';
+    expression '$x = ',  "\$x <<<&&>>> 'I'",          " # it's a comment\n && \$y";
+    expression '$x = ',  '$x <<<&&>>> $y->{a}',       "\n # one\n # and another\n || \$y";
+    expression '$x = ',  '$x <<<&&>>> "a$y"',         " # \"\n || \$y";
 };
 
 subtest 'at the end of a file, where Perl adds a ";"' => sub {
