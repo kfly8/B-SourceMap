@@ -38,6 +38,16 @@ for my $file (@ARGV) {
     }
     my $ops;
     for my $index (@places) {
+        next if $all[$index]{text} =~ /^(?:if|unless|elsif|while|until|for|foreach)$/;
+        my $expression = $all[$index]{expression};
+        if (!$expression) { $count{no_expression}++; push @report, sprintf '    %s %d:%d no expression', @{ $all[$index] }{qw(text line column)}; next }
+        $ops //= ${ (compile($file, $source, 1))[0] // \"" };
+        my $at     = $starts[$all[$index]{line} - 1] + $all[$index]{column};
+        my $reason = check_expression($file, $source, \@all, $index, $ops, $at, map { $starts[$expression->{"${_}line"} - 1] + $expression->{"${_}column"} } '', 'end_');
+        if ($reason) { $count{expressions_unconfirmed}++; push @report, sprintf '    expression of %s %d:%d %s', @{ $all[$index] }{qw(text line column)}, $reason }
+        else         { $count{expressions}++ }
+    }
+    for my $index (@places) {
         next if $all[$index]{text} !~ /^(?:\?|if|unless|elsif|while|until|for|foreach)$/;
         my $condition = $all[$index]{condition};
         if (!$condition) { $count{no_condition}++; push @report, sprintf '    %s %d:%d no condition', @{ $all[$index] }{qw(text line column)}; next }
@@ -50,7 +60,7 @@ for my $file (@ARGV) {
     say for @report;
     $total{$_} += $count{$_} for keys %count;
 }
-say join '  ', 'TOTAL', map { "$_ " . ($total{$_} // 0) } qw(operators unknown right unconfirmed conditions conditions_unconfirmed no_condition);
+say join '  ', 'TOTAL', map { "$_ " . ($total{$_} // 0) } qw(operators unknown right unconfirmed conditions conditions_unconfirmed no_condition expressions expressions_unconfirmed no_expression);
 die "No operator at all\n" if !$total{operators};
 
 # In a child, so that nothing of the changed code stays here
@@ -68,7 +78,7 @@ sub compile ($file, $source, $wants_ops = 0) {
         my $found = B::SourceMap::_stop();
         # In the source, and not in the file: the numbers of _stop are not for others
         my $lines = [split /^/, $source];
-        for (grep { $_->{condition} } @$found) { delete $_->{condition} if !($_->{condition} = B::SourceMap::_trimmed($_->{text}, $_->{condition}, $lines)) }
+        B::SourceMap::_trim($_, $lines) for grep { !$_->{unknown} } @$found;
         store_fd($wants_ops ? [\(my $names = all_ops($file))] : $found, $write);
         close $write;
         POSIX::_exit(0);
@@ -128,6 +138,25 @@ sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
     my $count = sub ($ops) { return scalar(() = $ops =~ /\b(?:and|or|cond_expr|lineseq)>n?bit_or\b/g) };
     my $changed = ${ (compile($file, with("+($TERM ($text))"), 1))[0] // \"" };
     return 'the operand of another op' if $changed =~ tr/ // != $ops =~ tr/ // && $count->($changed) != $count->($ops) + 1;
+    return;
+}
+
+# The same for an operator with its operands: the new operator has to be right around this one
+sub check_expression ($file, $source, $before, $index, $ops, $at, $start, $end) {
+    my $text = substr $source, $start, $end - $start;
+    my sub with ($new) { return substr($source, 0, $start) . $new . substr($source, $end) }
+    return 'other ops with parentheses' if ${ (compile($file, with("+($text)"), 1))[0] // \"" } ne $ops;
+    # Neither "abs" of abs $x + $y
+    my $operator = $before->[$index]{text};
+    if ($operator ne '?' && $operator ne 'x') {
+        my ($left, $right) = (substr($text, 0, $at - $start), substr($text, $at - $start + length $operator));
+        return 'other ops with parentheses around the operands' if ${ (compile($file, with("+(($left) $operator ($right))"), 1))[0] // \"" } ne $ops;
+    }
+    my @after = compile($file, with("+($TERM ($text))"));
+    return 'does not compile the same' if @after != @$before + 1;
+    my ($new) = splice @after, $index, 1;
+    return 'not around the operator' if kind($new) ne 'bit_or' || ($after[$index]{parent} // -1) != $index || ($new->{parent} // -1) != ($before->[$index]{parent} // -1);
+    return 'changed elsewhere' if grep { kind($before->[$_]) ne kind($after[$_]) } 0 .. $#$before;
     return;
 }
 
