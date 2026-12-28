@@ -32,3 +32,4 @@ MYMETA.*
 lib/B/SourceMap.c
 
 cpanfile.snapshot
+/.camello-cache/

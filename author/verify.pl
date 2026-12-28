@@ -11,6 +11,7 @@ my $LIMIT = $ENV{LIMIT};    # how many places of each file, at random
 my $TERM  = 'time() |';     # put at the start of an operand, it becomes the operand's outermost op
 
 # An operator of the same precedence, so that the shape of the expression stays
+#<<<
 my %SAME = (
     '==' => '!=', '!=' => '==', '<=>' => '==', qw(eq ne ne eq cmp eq),
     '<' => '>=', '>=' => '<', '>' => '<=', '<=' => '>', qw(lt ge ge lt gt le le gt),
@@ -19,6 +20,7 @@ my %SAME = (
     '||' => '//', '//' => '||', '||=' => '&&=', '&&=' => '||=', '//=' => '||=',
     qw(if unless unless if while until until while),
 );
+#>>>
 
 my %total;
 for my $file (@ARGV) {
