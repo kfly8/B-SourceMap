@@ -27,36 +27,56 @@ for my $file (@ARGV) {
     my ($path) = grep { -f } map { "$_/$file" } @INC or next;
     my $source = do { local (@ARGV, $/) = $path; <> };
     my @operators = grep { ($_->{unknown} // '') ne 'in a quote' } my @all = compile($file, $source);
-    my @places    = grep { !$all[$_]{unknown} } 0 .. $#all;
-    @places = grep { defined } (shuffle @places)[0 .. $LIMIT - 1] if $LIMIT;
+    my @places = grep { !$all[$_]{unknown} } 0 .. $#all;
+    @places = grep { defined } (shuffle @places)[ 0 .. $LIMIT - 1 ] if $LIMIT;
 
-    my %count = (operators => scalar @operators, unknown => scalar(grep { $_->{unknown} } @operators), right => 0, unconfirmed => 0);
+    my %count  = (operators => scalar @operators, unknown => scalar(grep { $_->{unknown} } @operators), right => 0, unconfirmed => 0);
     my @starts = line_starts($source);
     my @report;
     for my $index (@places) {
-        my @reasons = grep { defined } check($file, $source, $starts[($all[$index]{line}) - 1] + $all[$index]{column}, \@all, $index);
-        if (@reasons) { $count{unconfirmed}++; push @report, sprintf '    %s %d:%d %s (%s)', @{ $all[$index] }{qw(op line column text)}, join '; ', @reasons }
-        else          { $count{right}++ }
+        my @reasons = grep { defined } check($file, $source, $starts[ ($all[$index]{line}) - 1 ] + $all[$index]{column}, \@all, $index);
+        if (@reasons) {
+            $count{unconfirmed}++;
+            push @report, sprintf '    %s %d:%d %s (%s)', @{ $all[$index] }{ qw(op line column text) }, join '; ', @reasons
+        } else {
+            $count{right}++
+        }
     }
     my $ops;
     for my $index (@places) {
         next if $all[$index]{text} =~ /^(?:if|unless|elsif|while|until|for|foreach)$/;
         my $expression = $all[$index]{expression};
-        if (!$expression) { $count{no_expression}++; push @report, sprintf '    %s %d:%d no expression', @{ $all[$index] }{qw(text line column)}; next }
+        if (!$expression) {
+            $count{no_expression}++;
+            push @report, sprintf '    %s %d:%d no expression', @{ $all[$index] }{ qw(text line column) };
+            next
+        }
         $ops //= ${ (compile($file, $source, 1))[0] // \"" };
-        my $at     = $starts[$all[$index]{line} - 1] + $all[$index]{column};
-        my $reason = check_expression($file, $source, \@all, $index, $ops, $at, map { $starts[$expression->{"${_}line"} - 1] + $expression->{"${_}column"} } '', 'end_');
-        if ($reason) { $count{expressions_unconfirmed}++; push @report, sprintf '    expression of %s %d:%d %s', @{ $all[$index] }{qw(text line column)}, $reason }
-        else         { $count{expressions}++ }
+        my $at     = $starts[ $all[$index]{line} - 1 ] + $all[$index]{column};
+        my $reason = check_expression($file, $source, \@all, $index, $ops, $at, map { $starts[ $expression->{"${_}line"} - 1 ] + $expression->{"${_}column"} } '', 'end_');
+        if ($reason) {
+            $count{expressions_unconfirmed}++;
+            push @report, sprintf '    expression of %s %d:%d %s', @{ $all[$index] }{ qw(text line column) }, $reason
+        } else {
+            $count{expressions}++
+        }
     }
     for my $index (@places) {
         next if $all[$index]{text} !~ /^(?:\?|if|unless|elsif|while|until|for|foreach)$/;
         my $condition = $all[$index]{condition};
-        if (!$condition) { $count{no_condition}++; push @report, sprintf '    %s %d:%d no condition', @{ $all[$index] }{qw(text line column)}; next }
+        if (!$condition) {
+            $count{no_condition}++;
+            push @report, sprintf '    %s %d:%d no condition', @{ $all[$index] }{ qw(text line column) };
+            next
+        }
         $ops //= ${ (compile($file, $source, 1))[0] // \"" };
-        my $reason = check_condition($file, $source, \@all, $index, $ops, map { $starts[$condition->{"${_}line"} - 1] + $condition->{"${_}column"} } '', 'end_');
-        if ($reason) { $count{conditions_unconfirmed}++; push @report, sprintf '    condition of %s %d:%d %s', @{ $all[$index] }{qw(text line column)}, $reason }
-        else         { $count{conditions}++ }
+        my $reason = check_condition($file, $source, \@all, $index, $ops, map { $starts[ $condition->{"${_}line"} - 1 ] + $condition->{"${_}column"} } '', 'end_');
+        if ($reason) {
+            $count{conditions_unconfirmed}++;
+            push @report, sprintf '    condition of %s %d:%d %s', @{ $all[$index] }{ qw(text line column) }, $reason
+        } else {
+            $count{conditions}++
+        }
     }
     say join '  ', $file, map { "$_ $count{$_}" } qw(operators unknown right unconfirmed);
     say for @report;
@@ -79,9 +99,9 @@ sub compile ($file, $source, $wants_ops = 0) {
         eval { require $file };
         my $found = B::SourceMap::_stop();
         # In the source, and not in the file: the numbers of _stop are not for others
-        my $lines = [split /^/, $source];
+        my $lines = [ split /^/, $source ];
         B::SourceMap::_trim($_, $lines) for grep { !$_->{unknown} } @$found;
-        store_fd($wants_ops ? [\(my $names = all_ops($file))] : $found, $write);
+        store_fd($wants_ops ? [ \(my $names = all_ops($file)) ] : $found, $write);
         close $write;
         POSIX::_exit(0);
     }
@@ -127,7 +147,9 @@ sub check ($file, $source, $start, $before, $index) {
 # when all of it is an operand of what is written in front of these
 sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
     my $text = substr $source, $start, $end - $start;
+
     my sub with ($new) { return substr($source, 0, $start) . $new . substr($source, $end) }
+
     return 'other ops with parentheses' if ${ (compile($file, with("+($text)"), 1))[0] // \"" } ne $ops;
     # while (<$fh>) means something else than while (0 | <$fh>)
     return if $text =~ /\A<[^<>]*>\z/;
@@ -137,7 +159,7 @@ sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
     return 'not all of the condition' if kind($new) ne 'bit_or' || ($new->{parent} // -1) != $index;
     return 'changed elsewhere' if grep { kind($before->[$_]) ne kind($after[$_]) } 0 .. $#$before;
     # The others, such as "defined", are not operators here. This only sees the code of a sub.
-    my $count = sub ($ops) { return scalar(() = $ops =~ /\b(?:and|or|cond_expr|lineseq)>n?bit_or\b/g) };
+    my $count   = sub ($ops) { return scalar(() = $ops =~ /\b(?:and|or|cond_expr|lineseq)>n?bit_or\b/g) };
     my $changed = ${ (compile($file, with("+($TERM ($text))"), 1))[0] // \"" };
     return 'the operand of another op' if $changed =~ tr/ // != $ops =~ tr/ // && $count->($changed) != $count->($ops) + 1;
     return;
@@ -146,7 +168,9 @@ sub check_condition ($file, $source, $before, $index, $ops, $start, $end) {
 # The same for an operator with its operands: the new operator has to be right around this one
 sub check_expression ($file, $source, $before, $index, $ops, $at, $start, $end) {
     my $text = substr $source, $start, $end - $start;
+
     my sub with ($new) { return substr($source, 0, $start) . $new . substr($source, $end) }
+
     return 'other ops with parentheses' if ${ (compile($file, with("+($text)"), 1))[0] // \"" } ne $ops;
     # Neither "abs" of abs $x + $y
     my $operator = $before->[$index]{text};
@@ -166,12 +190,18 @@ sub check_expression ($file, $source, $before, $index, $ops, $at, $start, $end) 
 sub all_ops ($file) {
     require B;
     my (%seen, @names);
+
     my sub walk ($op, $parent) {
         return if !$$op;
         push @names, $parent . '>' . $op->name;
         $parent = $op->name if $op->name ne 'null';
-        if ($op->flags & B::OPf_KIDS()) { for (my $kid = $op->first; $$kid; $kid = $kid->sibling) { __SUB__->($kid, $parent) } }
+        if ($op->flags & B::OPf_KIDS()) {
+            for (my $kid = $op->first; $$kid; $kid = $kid->sibling) {
+                __SUB__->($kid, $parent)
+            }
+        }
     }
+
     my sub add ($cv) {
         return if $seen{$$cv}++ || ref $cv ne 'B::CV' || !$cv->can('FILE') || ($cv->FILE // '') !~ /\Q$file\E\z/;
         push @names, 'sub';
@@ -180,15 +210,20 @@ sub all_ops ($file) {
         return if ref $pads ne 'B::PADLIST' || !$pads->MAX;
         __SUB__->($_) for grep { ref eq 'B::CV' } ($pads->ARRAY)[1]->ARRAY;
     }
+
     my sub visit ($stash, $name) {
         return if $seen{$stash}++;
         no strict 'refs';
         for my $key (sort keys %$stash) {
-            if ($key =~ /::\z/) { __SUB__->(\%{"$name$key"}, "$name$key") if $key ne 'main::'; next }
+            if ($key =~ /::\z/) {
+                __SUB__->(\%{"$name$key"}, "$name$key") if $key ne 'main::';
+                next
+            }
             my $code = ref \$stash->{$key} eq 'GLOB' ? *{ $stash->{$key} }{CODE} : ref $stash->{$key} eq 'CODE' ? $stash->{$key} : undef;
             add(B::svref_2object($code)) if $code;
         }
     }
+
     visit(\%main::, '');
     return join ' ', @names;
 }
@@ -212,7 +247,7 @@ sub inserted ($before, $after, $index, $op) {
     $spot++ while $spot < @$before && kind($before->[$spot]) eq kind($after->[$spot]);
     for (; $spot >= 0; $spot--) {
         return if kind($after->[$spot]) eq $op && is_in_front($before, $after, $index, $spot);
-        last if !$spot || kind($before->[$spot - 1]) ne $op;
+        last if !$spot || kind($before->[ $spot - 1 ]) ne $op;
     }
     return 'inserted elsewhere';
 }
@@ -222,5 +257,5 @@ sub is_in_front ($before, $after, $index, $spot) {
     my $outer = $spot;
     $outer-- while $outer - 1 > $index && ($after->[$outer]{parent} // -1) == $outer - 1;
     return ($after->[$outer]{parent} // -1) == $index
-        && !grep { kind($before->[$_]) ne kind($after->[$_ + 1]) } $spot .. $#$before;
+        && !grep { kind($before->[$_]) ne kind($after->[ $_ + 1 ]) } $spot .. $#$before;
 }

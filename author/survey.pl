@@ -10,7 +10,7 @@ use POSIX ();
 my ($part, $parts) = (@ARGV, 0, 1);
 
 my %files;
-for my $root (@Config{qw(privlibexp sitelibexp)}) {
+for my $root (@Config{ qw(privlibexp sitelibexp) }) {
     File::Find::find({ no_chdir => 1, wanted => sub { $files{ s/^\Q$root\E\///r } = $_ if /\.pm\z/ } }, $root);
 }
 my @files = sort grep { !/^(?:\Q$Config{archname}\E|unicore|CORE)\b|Win32|VMS/ } keys %files;
@@ -33,7 +33,7 @@ for my $file (map { $files[$_] } grep { $_ % $parts == $part } 0 .. $#files) {
     close $write;
     my ($count, @lost) = <$read>;
     waitpid $pid, 0;
-    next if !defined $count; # it does not load here
+    next if !defined $count;    # it does not load here
     chomp($count, @lost);
     $modules++;
     $operators += $count;
