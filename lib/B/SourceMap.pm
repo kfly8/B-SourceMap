@@ -16,7 +16,7 @@ sub record ($class, $paths, $code) {
 }
 
 sub start ($class, @paths) {
-    _start([map { "$_" } @paths]);
+    _start([ map { "$_" } @paths ]);
     return;
 }
 
@@ -32,7 +32,7 @@ sub stop ($class) {
             next;
         }
         # A "#line" may claim a place that is not the real one.
-        delete $operator->@{qw(line column text condition expression)};
+        delete $operator->@{ qw(line column text condition expression) };
         $operator->{unknown} = 'other text';
     }
     return $found;
@@ -41,7 +41,7 @@ sub stop ($class) {
 sub _read_lines ($path) {
     open my $in, '<:raw', $path or return [];
     local $/ = "\n";
-    return [<$in>];
+    return [ <$in> ];
 }
 
 # The ranges of an operator, or none of those that are not sure
@@ -62,7 +62,7 @@ my $SIMPLE_TOKEN = qr/[)\]}]|[\$\@%&]\w+(?:::\w+)*|(?!(?:q[qrwx]?|[msy]|tr)\b)\w
 # around it. Returns nothing when this is not sure.
 sub _trimmed ($places, $is_sure, $lines) {
     my %at;
-    @at{qw(line column first_line first_column gap_line gap_column last_line last_column end_line end_column is_after_name)} = @$places;
+    @at{ qw(line column first_line first_column gap_line gap_column last_line last_column end_line end_column is_after_name) } = @$places;
 
     my ($line, $column) = _start_of(\%at, $lines) or return;
     if (!$is_sure) {
@@ -76,7 +76,7 @@ sub _trimmed ($places, $is_sure, $lines) {
     my ($end_line, $end_column) = _end_of(\%at, $lines) or return;
     return if $line == $end_line && $column >= $end_column;
 
-    my @inside = $lines->@[$line - 1 .. $end_line - 1];
+    my @inside = $lines->@[ $line - 1 .. $end_line - 1 ];
     substr($inside[-1], $end_column) = '';
     return if !$is_sure && substr(join('', @inside), $column) =~ /\bCORE::/;
     return { line => $line, column => $column, end_line => $end_line, end_column => $end_column };
@@ -84,7 +84,7 @@ sub _trimmed ($places, $is_sure, $lines) {
 
 # The first place that is no space, comment or POD
 sub _start_of ($at, $lines) {
-    my ($line, $column) = $at->{line} ? $at->@{qw(line column)} : (1, 0);
+    my ($line, $column) = $at->{line} ? $at->@{ qw(line column) } : (1, 0);
     if ($at->{is_after_name}) {
         # Or after the "=" of a default in a signature
         substr($lines->[ $line - 1 ] // '', $column) =~ /\A((?:::)?\w+(?:::\w+)*|(?:\/\/|\|\|)?=)/ or return;
@@ -102,14 +102,14 @@ sub _start_of ($at, $lines) {
 
 # The place after the last character
 sub _end_of ($at, $lines) {
-    my ($last_line, $last_column, $end_line, $end_column) = $at->@{qw(last_line last_column end_line end_column)};
+    my ($last_line, $last_column, $end_line, $end_column) = $at->@{ qw(last_line last_column end_line end_column) };
     # Perl adds a ";" at the end of a file
     my $before = $lines->[ $end_line - 1 ] // return;
     return if substr($before, $end_column) !~ /\A[^\s#]/;
     $before = substr $before, 0, $end_column;
     return ($end_line, _length_of($before)) if $before =~ /\S/;
 
-    my @between = $lines->@[$last_line - 1 .. $end_line - 2];
+    my @between = $lines->@[ $last_line - 1 .. $end_line - 2 ];
     substr($between[0], 0, $last_column) = ' ' x $last_column if @between;
     if (grep { /#|\A=[a-zA-Z]/ } @between) {
         # A comment, or a part of the last token?
@@ -134,6 +134,7 @@ sub _is_there ($operator, $lines) {
 }
 
 1;
+
 __END__
 
 =encoding utf-8

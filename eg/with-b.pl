@@ -14,9 +14,10 @@ sub walk ($op, $line = 0, $depth = 0) {
         $line = $op->line if $op->isa('B::COP');
         if (my $place = $place{$$op}) {
             printf "%-8s B: line %d   B::SourceMap: line %d, column %d: %s\n",
-                '  ' x $depth . $op->name, $line, $place->@{qw(line column text)};
+                   '  ' x $depth . $op->name, $line, $place->@{ qw(line column text) };
         }
         walk($op->first, $line, $depth + !!$place{$$op}) if $op->flags & B::OPf_KIDS;
     }
 }
+
 walk(B::svref_2object(\&Price::shipping)->ROOT);

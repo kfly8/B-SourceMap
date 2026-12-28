@@ -14,8 +14,8 @@ open my $in, '<', $INC{'Price.pm'} or die $!;
 my @source = <$in>;
 
 for my $operator (@$operators) {
-    my ($line, $column, $text) = $operator->@{qw(line column text)};
-    my $changed = $source[$line - 1];
+    my ($line, $column, $text) = $operator->@{ qw(line column text) };
+    my $changed = $source[ $line - 1 ];
     substr($changed, $column, length $text) = $other{$text};
     print $changed =~ s{^ +}{}r;
 }

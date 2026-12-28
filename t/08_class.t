@@ -9,11 +9,11 @@ sub found_in ($code) {
     my $path      = write_module($code);
     my @lines     = map { "$_\n" } split /\n/, $code, -1;
     my $operators = B::SourceMap->record($path, sub { require $path });
-    return [map {
+    return [ map {
         my $range = $_->{text} =~ /\A(?:if|while)\z/ ? $_->{condition} : $_->{expression};
-        is substr($lines[$_->{line} - 1], $_->{column}, length $_->{text}), $_->{text}, "$_->{text} is at $_->{line}:$_->{column}";
-        "$_->{text}: " . (!$range ? 'not known' : $range->{end_line} != $range->{line} ? 'several lines' : substr($lines[$range->{line} - 1], $range->{column}, $range->{end_column} - $range->{column}));
-    } sort { $a->{line} <=> $b->{line} || $a->{column} <=> $b->{column} } grep { !$_->{unknown} } @$operators];
+        is substr($lines[ $_->{line} - 1 ], $_->{column}, length $_->{text}), $_->{text}, "$_->{text} is at $_->{line}:$_->{column}";
+        "$_->{text}: " . (!$range ? 'not known' : $range->{end_line} != $range->{line} ? 'several lines' : substr($lines[ $range->{line} - 1 ], $range->{column}, $range->{end_column} - $range->{column}));
+    } sort { $a->{line} <=> $b->{line} || $a->{column} <=> $b->{column} } grep { !$_->{unknown} } @$operators ];
 }
 
 my $class = <<'PERL';
@@ -36,12 +36,25 @@ field $size = 1 + 2;
 method is_small { return $size <= 3 }
 PERL
 is found_in($class), [
-    '>: $price > 100', '&&: $price > 100 && $rate', '*: $_ * 2', '+=: $count += 1', 'if: $price < 10', '<: $price < 10',
-    '+: $rate + 1', '*: $price * $n', 'if: $n', '==: $price == 5', '||: $price == 5 || $rate', 'while: $i > 0', '>: $i > 0', '-=: $i -= 1',
-    '?: $x ? 1 : 0', '<=: $size <= 3',
+    '>: $price > 100',
+    '&&: $price > 100 && $rate',
+    '*: $_ * 2',
+    '+=: $count += 1',
+    'if: $price < 10',
+    '<: $price < 10',
+    '+: $rate + 1',
+    '*: $price * $n',
+    'if: $n',
+    '==: $price == 5',
+    '||: $price == 5 || $rate',
+    'while: $i > 0',
+    '>: $i > 0',
+    '-=: $i -= 1',
+    '?: $x ? 1 : 0',
+    '<=: $size <= 3',
 ], 'the class feature';
 
-is found_in(<<'PERL'), ['+: $_[0] + 1', '||: $x || 2', '&&: $x && $n', '-: $x - 5'], 'defaults in a signature';
+is found_in(<<'PERL'), [ '+: $_[0] + 1', '||: $x || 2', '&&: $x && $n', '-: $x - 5' ], 'defaults in a signature';
 use v5.38;
 no warnings;
 sub f ($n = $_[0] + 1) { }
