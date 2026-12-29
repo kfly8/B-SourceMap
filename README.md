@@ -150,6 +150,36 @@ must not be loaded yet. Each operator is a hash:
     For a `concat`. The optimizer of perl makes a single op, a `multiconcat`, of all of `$x . '-' . $y` or
     `"$x and $y"`, after this module has seen the ops. It has one of these addresses of the outermost `concat`.
 
+## dereferences
+
+```perl
+my $operators    = B::SourceMap->record($path, $code);
+my $dereferences = B::SourceMap->dereferences;
+```
+
+Returns a reference to an array of what is dereferenced, or has a method called on it, in the last recording: `$user` and
+`$user->{plan}` in `$user->{plan}->name`. Each one is a hash. Those whose place is not known are left out, such as
+what is in a quote, and the `${$x}` of `@${$x}`.
+
+- op, address, file
+
+    As for an operator. The op is a `rv2hv`, `rv2av`, `rv2sv`, `rv2cv`, or one of the `method` ones.
+
+- operand
+
+    ```perl
+    { line => 5, column => 16, end_line => 5, end_column => 28 }
+    ```
+
+    Where it is, without the braces of `@{ ... }`.
+
+- innermost, level
+
+    For a `rv2hv` and a `rv2av`. The optimizer of perl makes a single op, a `multideref`, of all of `$x->{a}[0]{b}`, after
+    this module has seen the ops. Its first child is the innermost op, which has this address. The level is the number of
+    dereferences inside of this one: 0 for `$x`, and 2 for `$x->{a}[0]`. When the first child is a `rv2hv` or a `rv2av` itself,
+    as in `f()->{a}[0]`, the `multideref` starts with that one.
+
 ## start, stop
 
 ```perl

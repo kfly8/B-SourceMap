@@ -20,10 +20,18 @@ sub start ($class, @paths) {
     return;
 }
 
-sub stop ($class) {
-    my $found = _stop();
+# Of the last recording: what is not looked at yet, with the lines of the files as they were then
+my (@recorded, %recorded_lines);
+my $dereferences;
 
+sub stop ($class) {
+    my ($found, $recorded) = _stop();
     my %lines;
+    $lines{ $_->{file} } //= _read_lines($_->{file}) for @$recorded;
+    undef $dereferences;
+    @recorded       = @$recorded;
+    %recorded_lines = %lines;
+
     for my $operator (@$found) {
         if (my $place = delete $operator->{string}) {
             my $string = _start_of_string($place, $lines{ $operator->{file} } //= _read_lines($operator->{file}));
@@ -40,6 +48,35 @@ sub stop ($class) {
         $operator->{unknown} = 'other text';
     }
     return $found;
+}
+
+# To find the places takes time, and not every caller needs them
+sub dereferences ($class) {
+    return $dereferences //= do {
+        my @found;
+        for my $dereference (splice @recorded) {
+            $dereference->{operand} = _dereferenced((delete $dereference->@{ qw(operand end) }), $recorded_lines{ $dereference->{file} }) or next;
+            push @found, $dereference;
+        }
+        %recorded_lines = ();
+        \@found;
+    };
+}
+
+my ($BEFORE_SIGN, $IN_BLOCK, $AS_NAME) = (1 .. 3);
+
+sub _dereferenced ($places, $end, $lines) {
+    # A "#line" may claim a place that is not the real one
+    my $sign = $lines->[ $places->[8] - 1 ] // return;
+    return if length $sign < $places->[9];
+    $sign = substr $sign, $places->[9];
+    if ($end == $AS_NAME) {
+        my ($line, $column) = @$places;
+        return if $sign !~ /\A(\$+(?:::)?[\w\x80-\xff]+(?:(?:(?:::)+|')[\w\x80-\xff]+)*(?:::)*)/a;
+        return { line => $line, column => $column, end_line => $line, end_column => $column + length $1 };
+    }
+    return if $sign !~ ($end == $IN_BLOCK ? qr/\A\}/ : qr/\A(?:->|[\[{(])/);
+    return _trimmed($places, $end == $IN_BLOCK, $lines);
 }
 
 sub _read_lines ($path) {
@@ -301,6 +338,36 @@ C<<< <<END >>> of a here-document.
 
 For a C<concat>. The optimizer of perl makes a single op, a C<multiconcat>, of all of C<$x . '-' . $y> or
 C<"$x and $y">, after this module has seen the ops. It has one of these addresses of the outermost C<concat>.
+
+=back
+
+=head2 dereferences
+
+    my $operators    = B::SourceMap->record($path, $code);
+    my $dereferences = B::SourceMap->dereferences;
+
+Returns a reference to an array of what is dereferenced, or has a method called on it, in the last recording: C<$user> and
+C<< $user->{plan} >> in C<< $user->{plan}->name >>. Each one is a hash. Those whose place is not known are left out, such as
+what is in a quote, and the C<${$x}> of C<@${$x}>.
+
+=over 4
+
+=item op, address, file
+
+As for an operator. The op is a C<rv2hv>, C<rv2av>, C<rv2sv>, C<rv2cv>, or one of the C<method> ones.
+
+=item operand
+
+    { line => 5, column => 16, end_line => 5, end_column => 28 }
+
+Where it is, without the braces of C<@{ ... }>.
+
+=item innermost, level
+
+For a C<rv2hv> and a C<rv2av>. The optimizer of perl makes a single op, a C<multideref>, of all of C<< $x->{a}[0]{b} >>, after
+this module has seen the ops. Its first child is the innermost op, which has this address. The level is the number of
+dereferences inside of this one: 0 for C<$x>, and 2 for C<< $x->{a}[0] >>. When the first child is a C<rv2hv> or a C<rv2av> itself,
+as in C<< f()->{a}[0] >>, the C<multideref> starts with that one.
 
 =back
 
