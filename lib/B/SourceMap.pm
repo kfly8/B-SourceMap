@@ -25,6 +25,10 @@ sub stop ($class) {
 
     my %lines;
     for my $operator (@$found) {
+        if (my $place = delete $operator->{string}) {
+            my $string = _start_of_string($place, $lines{ $operator->{file} } //= _read_lines($operator->{file}));
+            $operator->{string} = $string if $string;
+        }
         next if $operator->{unknown} || !defined $operator->{line};
         my $lines = $lines{ $operator->{file} } //= _read_lines($operator->{file});
         if (_is_there($operator, $lines)) {
@@ -94,10 +98,25 @@ sub _start_of ($at, $lines) {
     for (; $line <= $at->{end_line}; $line++, $column = 0) {
         my $rest = $lines->[ $line - 1 ] // return;
         $in_pod = 1 if !$column && $rest =~ /\A=[a-zA-Z]/;
-        return ($line, $column + length $1) if !$in_pod && substr($rest, $column) =~ /\A(\s*)[^\s#]/;
+        # Not substr: the line is too short when perl has lost count, after a line break in the quotes of "$x{'...'}"
+        pos($rest) = $column;
+        return ($line, $column + length $1) if !$in_pod && $rest =~ /\G(\s*)[^\s#]/;
         $in_pod = 0 if $in_pod && $rest =~ /\A=cut\b/;
     }
     return;
+}
+
+# The place of the quote, or of the << of a here-document. The lexer may be in front of the space before it, or already
+# behind the qq or the <<.
+sub _start_of_string ($place, $lines) {
+    my ($line, $column) = _start_of({ line => $place->[0], column => $place->[1], end_line => scalar @$lines }, $lines) or return;
+    my $text = $lines->[ $line - 1 ];
+    if (substr($text, 0, $column) =~ /(\bqq\s*|<<~?)\z/) {
+        $column -= length $1
+    } elsif (substr($text, $column) !~ /\A(?:"|qq\b|<<)/) {
+        return
+    }
+    return { line => $line, column => $column };
 }
 
 # The place after the last character
@@ -267,6 +286,20 @@ Set when the place is not known, to the reason. There is no line, column or text
 C<in a quote> is an operator that is not in the source, such as the concatenation in C<"a $b">,
 or that is inside a string or a pattern.
 
+=item string
+
+    { line => 5, column => 16 }
+
+For the concatenation that makes a string such as C<"$x and $y">: where the string starts, or the
+C<<< <<END >>> of a here-document.
+
+=item multiconcat
+
+    [ 4363052136, 4363052200 ]
+
+For a C<concat>. The optimizer of perl makes a single op, a C<multiconcat>, of all of C<$x . '-' . $y> or
+C<"$x and $y">. It is made after this module has seen the ops, and has one of these addresses.
+
 =back
 
 =head2 start, stop
@@ -277,6 +310,11 @@ or that is inside a string or a pattern.
 
 The two halves of C<record>, for when the code that loads the files is not yours to call, as in the
 C<require__before> hook of L<perlvar/%{^HOOK}>.
+
+A module can also record the program that uses it, from the next statement on:
+
+    sub import { B::SourceMap->start($0) }
+    INIT { $operators = B::SourceMap->stop }
 
 =head1 LIMITATIONS
 

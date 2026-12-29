@@ -132,6 +132,24 @@ must not be loaded yet. Each operator is a hash:
     `in a quote` is an operator that is not in the source, such as the concatenation in `"a $b"`,
     or that is inside a string or a pattern.
 
+- string
+
+    ```perl
+    { line => 5, column => 16 }
+    ```
+
+    For the concatenation that makes a string such as `"$x and $y"`: where the string starts, or the
+    `<<END` of a here-document.
+
+- multiconcat
+
+    ```
+    [ 4363052136, 4363052200 ]
+    ```
+
+    For a `concat`. The optimizer of perl makes a single op, a `multiconcat`, of all of `$x . '-' . $y` or
+    `"$x and $y"`. It is made after this module has seen the ops, and has one of these addresses.
+
 ## start, stop
 
 ```perl
@@ -142,6 +160,13 @@ my $operators = B::SourceMap->stop;
 
 The two halves of `record`, for when the code that loads the files is not yours to call, as in the
 `require__before` hook of ["%{^HOOK}" in perlvar](https://metacpan.org/pod/perlvar#HOOK).
+
+A module can also record the program that uses it, from the next statement on:
+
+```perl
+sub import { B::SourceMap->start($0) }
+INIT { $operators = B::SourceMap->stop }
+```
 
 # LIMITATIONS
 

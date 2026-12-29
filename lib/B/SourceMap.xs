@@ -698,6 +698,27 @@ static reach_t own_reach(const OP *op, const entry_t *entry, reach_t reach) {
 static const OP *replacement_of(const OP *op) { return op->op_type == OP_SUBST ? cPMOPx(op)->op_pmreplrootu.op_pmreplroot : NULL; }
 
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
+/* The optimizer makes one multiconcat of all of "$x and $y", later than this. It is where the concat was, or where one
+ * of the ops directly around it was. */
+static void describe_concat(pTHX_ HV *result, const OP *op, reach_t whole) {
+    AV *addresses;
+    const OP *up = op_parent((OP *)op);
+    /* A here-document has a scalar instead of a stringify. The string is not in another one when this was made outside. */
+    const bool is_string = up && (up->op_type == OP_STRINGIFY || up->op_type == OP_SCALAR) && !entry_of(up)->quoted;
+    if (op->op_type != OP_CONCAT) return;
+    addresses = newAV();
+    av_push(addresses, newSVuv(PTR2UV(op)));
+    for (; up && (up->op_type == OP_STRINGIFY || up->op_type == OP_SCALAR || up->op_type == OP_SASSIGN); up = op_parent((OP *)up))
+        av_push(addresses, newSVuv(PTR2UV(up)));
+    (void)hv_stores(result, "multiconcat", newRV_noinc((SV *)addresses));
+    if (is_string && whole.known && hv_exists(result, "unknown", 7)) {
+        AV *place = newAV();
+        av_push(place, newSVuv(PLACE_LINE(whole.first)));
+        av_push(place, newSVuv(PLACE_COLUMN(whole.first)));
+        (void)hv_stores(result, "string", newRV_noinc((SV *)place));
+    }
+}
+
 static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0 };
     static const entry_t no_entry = { NULL, 0, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE } };
@@ -725,6 +746,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     if (result) {
         const unit_t *source = &recording.units[unit];
         describe(aTHX_ result, source, find_token(op, source, operands[0], operands[1], entry->quoted), whole, entry->expression);
+        describe_concat(aTHX_ result, op, whole);
     }
     return whole;
 }
@@ -770,10 +792,22 @@ static bool completes_expression(pTHX_ int type) {
     return PL_parser->yylen == length && texts_of(type);
 }
 
+/* The main program is no sub, and there is no op like OP_LEAVEEVAL for it. But at its end perl adds an "enter", right after it has
+ * gone through all the statements. The last one still is the current one then, which is never so while perl reads on. */
+static void report_main_program(pTHX) {
+    const OP *root = (const OP *)PL_curcop, *up;
+    U32 i;
+    if (!recording.active || !PL_parser || PL_parser->yychar != 0 || PL_main_root || PL_compcv != PL_main_cv) return;
+    if (!root || root == (const OP *)&PL_compiling) return;
+    while ((up = op_parent((OP *)root))) root = up;
+    for (i = recording.unit_count; i-- > 0;) if (recording.units[i].parser == PL_parser) { (void)report(aTHX_ root, i, -1); return; }
+}
+
 static OP *on_check(pTHX_ OP *op, int type) {
     unit_t *unit = current_unit(aTHX);
     OP *checked;
     entry_t *entry, made;
+    if (type == OP_ENTER) report_main_program(aTHX);
     if (!unit) return previous_check[type](aTHX_ op);
     Zero(&made, 1, entry_t);
     made.unit = unit - recording.units;
