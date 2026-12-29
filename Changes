@@ -2,6 +2,11 @@ Revision history for Perl extension B-SourceMap
 
 {{$NEXT}}
 
+    - Report the operators of the main program, outside of any sub
+    - Tell where a string with variables starts, and which address the multiconcat has that perl makes of a concatenation
+    - Report each operator with its own file when a #line in a sub changes it
+    - Do not warn about a line break in the quotes of "$x{'...'}"
+
 v0.0.4 2026-12-28T07:19:44Z
 
 v0.0.3 2026-12-27T15:42:25Z

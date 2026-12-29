@@ -79,6 +79,16 @@ the parser has read ahead, to know that the expression is complete.
   the condition, as in `return CORE::length($x) ? 1 : 2`: the height of `return` is not known there.
 - Nor is it known with a here-document in between, as nothing can be written behind its last line.
 
+## When the ops are read
+
+The ops of a sub or a file are looked at when perl makes its last op, `leavesub` or `leaveeval`: all of them are there,
+and the optimizer has not changed any. The main program has no such op. The optimizer has a hook, but by then
+`$x . '-' . $y` is a `multiconcat`. Before that, perl goes through all of the statements, which leaves the last one in
+`PL_curcop`, and makes an `enter`. This is when `B::SourceMap` looks at it.
+
+The `multiconcat` takes the place of the outermost `concat`, or of the `stringify` or the `sassign` directly around it. Which one
+depends on the version of perl, so all of them are reported.
+
 ## A last check
 
 The text at the place is compared with the token. They differ when a `#line` lies.
@@ -95,6 +105,8 @@ Each one was a real defect of an earlier version. The tests keep them away.
   `PL_parser->yychar` tells whether it did.
 - When the lexer makes an op itself, `bufptr` still is before the token, but the line number is not.
 - After a quote of several lines the line number goes back to the first one.
+- With a line break in the quotes of `"$x{'...'}"` perl itself loses count of the lines, up to the end of the file. The last
+  check rejects all the places after that.
 - Ops that are not in the source are made late: `unstack`, `enter`, the `$_ =` of `while (<$fh>)`, and the
   `and` that ends a `foreach`.
 - Perl checks every op but the ones between statements (`nextstate`). A new op often has the address of one

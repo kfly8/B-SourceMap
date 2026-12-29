@@ -72,8 +72,10 @@ typedef struct {
     bool    quoted;     /* made from the inside of a string or a pattern */
     place_t first;
     place_t last;
+    U32     unit;
 } reach_t;
 
+#define NO_UNIT U32_MAX
 #define NO_LOOKAHEAD -2 /* YYEMPTY of perly.c */
 
 enum { NO_TOKEN = -1, AMBIGUOUS = -2, IN_QUOTE = -3 };
@@ -502,6 +504,14 @@ static entry_t *remember(const OP *op) {
     return entry;
 }
 
+/* An op of another file can be where one was that is gone. */
+static void forget(const OP *op) {
+    entry_t *entry;
+    if (!recording.active || !op) return;
+    entry = entry_of(op);
+    if (entry->op) entry->unit = NO_UNIT;
+}
+
 /* The first token that starts at or after the place. */
 static Size_t token_from(const unit_t *unit, place_t place) {
     Size_t low = 0, high = unit->count;
@@ -697,34 +707,77 @@ static reach_t own_reach(const OP *op, const entry_t *entry, reach_t reach) {
 /* s/PATTERN/EXPRESSION/e does not have the expression as an operand. */
 static const OP *replacement_of(const OP *op) { return op->op_type == OP_SUBST ? cPMOPx(op)->op_pmreplrootu.op_pmreplroot : NULL; }
 
+/* What is known of the op. There is nothing when it is not from a wanted file, or from before the start. */
+static const entry_t *recorded_entry(pTHX_ const OP *op) {
+    static const entry_t no_entry = { NULL, NO_UNIT, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE } };
+    const entry_t *entry = entry_of(op);
+    return entry->op && entry->unit != NO_UNIT && recording.units[entry->unit].parser == PL_parser ? entry : &no_entry;
+}
+
+/* A #line may give a part of a sub to another file */
+static reach_t only_in(U32 unit, reach_t reach) {
+    if (reach.unit != unit) reach.known = FALSE;
+    return reach;
+}
+
+/* Where the string starts that this makes. The string is not in another one when what is around it was made outside. */
+static void describe_string(pTHX_ HV *result, const OP *op, SSize_t token, reach_t whole) {
+    const OP *up = op_parent((OP *)op);
+    AV *place;
+    if (op->op_type != OP_CONCAT || token != IN_QUOTE || !whole.known || !up || entry_of(up)->quoted) return;
+    if (up->op_type != OP_STRINGIFY && up->op_type != OP_SCALAR) return;
+    place = newAV();
+    av_push(place, newSVuv(PLACE_LINE(whole.first)));
+    av_push(place, newSVuv(PLACE_COLUMN(whole.first)));
+    av_push(place, boolSV(up->op_type == OP_SCALAR));    /* a here-document */
+    (void)hv_stores(result, "string", newRV_noinc((SV *)place));
+}
+
+/* The optimizer makes one multiconcat of all of "$x and $y", later than this. It is where the concat was, or where one
+ * of the ops directly around it was. */
+static void describe_concat(pTHX_ HV *result, const OP *op) {
+    AV *addresses;
+    const OP *up = op;
+    if (op->op_type != OP_CONCAT) return;
+    addresses = newAV();
+    do {
+        av_push(addresses, newSVuv(PTR2UV(up)));
+        up = op_parent((OP *)up);
+    } while (up && (up->op_type == OP_STRINGIFY || up->op_type == OP_SCALAR || up->op_type == OP_SASSIGN));
+    (void)hv_stores(result, "multiconcat", newRV_noinc((SV *)addresses));
+}
+
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
 static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
-    static const reach_t nothing = { FALSE, FALSE, 0, 0 };
-    static const entry_t no_entry = { NULL, 0, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE } };
+    static const reach_t nothing = { FALSE, FALSE, 0, 0, 0 };
     reach_t whole = nothing, operands[2] = { nothing, nothing };
-    const entry_t *entry = entry_of(op);
+    const entry_t *entry = recorded_entry(aTHX_ op);
     const OP *written = without_implicit_topic(aTHX_ op);
     const OP *kid = !written && (op->op_flags & OPf_KIDS) ? cUNOPx(op)->op_first : NULL;
     const OP *replacement = replacement_of(op);
     HV *result = NULL;
     int i;
-    if (entry->unit != unit) entry = &no_entry;
-    if (texts_of(op->op_type) && !is_implicit(op)) {
+    if (entry->op) unit = entry->unit;
+    if (entry->op && texts_of(op->op_type) && !is_implicit(op)) {
         result = new_result(aTHX_ op, parent);
         parent = av_top_index(recording.results);
     }
     if (written) whole = report(aTHX_ written, unit, parent);
     for (i = 0; kid; kid = OpSIBLING(kid), i++) {
-        const reach_t reach = report(aTHX_ kid, unit, parent);
+        const reach_t reach = only_in(unit, report(aTHX_ kid, unit, parent));
         if (i < 2) operands[i] = reach;
         extend(&whole, reach);
     }
     /* This is inside of a quote. */
     if (replacement) (void)report(aTHX_ replacement, unit, parent);
     if (!whole.known) whole = own_reach(op, entry, whole);
+    whole.unit = unit;
     if (result) {
         const unit_t *source = &recording.units[unit];
-        describe(aTHX_ result, source, find_token(op, source, operands[0], operands[1], entry->quoted), whole, entry->expression);
+        const SSize_t token = find_token(op, source, operands[0], operands[1], entry->quoted);
+        describe(aTHX_ result, source, token, whole, entry->expression);
+        describe_string(aTHX_ result, op, token, whole);
+        describe_concat(aTHX_ result, op);
     }
     return whole;
 }
@@ -770,11 +823,42 @@ static bool completes_expression(pTHX_ int type) {
     return PL_parser->yylen == length && texts_of(type);
 }
 
+/* The last file can be one that is not wanted, after a #line */
+static void report_all(pTHX_ const OP *root) {
+    U32 i;
+    for (i = 0; i < recording.unit_count; i++) if (recording.units[i].parser == PL_parser) { (void)report(aTHX_ root, i, -1); return; }
+}
+
+/* The main program is no sub, and there is no op like OP_LEAVEEVAL for it. But at its end perl adds an "enter", right after it has
+ * gone through all the statements. The last one still is the current one then, which is never so while perl reads on. */
+static void report_main_program(pTHX) {
+    const OP *root = (const OP *)PL_curcop, *up;
+    if (!recording.active || !PL_parser || PL_parser->yychar != 0 || PL_main_root || PL_compcv != PL_main_cv) return;
+    if (!root || root == (const OP *)&PL_compiling) return;
+    while ((up = op_parent((OP *)root))) root = up;
+    report_all(aTHX_ root);
+}
+
+/* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
+static void report_body(pTHX_ const OP *op, int type) {
+    U32 i;
+    if (!recording.active || !op || (type != OP_LEAVESUB && type != OP_LEAVESUBLV && type != OP_LEAVEEVAL)) return;
+    report_all(aTHX_ op);
+    /* The next file can have a parser at the same address */
+    if (type == OP_LEAVEEVAL) for (i = 0; i < recording.unit_count; i++) if (recording.units[i].parser == PL_parser) recording.units[i].parser = NULL;
+}
+
 static OP *on_check(pTHX_ OP *op, int type) {
     unit_t *unit = current_unit(aTHX);
     OP *checked;
     entry_t *entry, made;
-    if (!unit) return previous_check[type](aTHX_ op);
+    if (type == OP_ENTER) report_main_program(aTHX);
+    if (!unit) {
+        checked = previous_check[type](aTHX_ op);
+        forget(checked);
+        report_body(aTHX_ checked, type);
+        return checked;
+    }
     Zero(&made, 1, entry_t);
     made.unit = unit - recording.units;
     made.quoted = in_quote(aTHX);
@@ -792,9 +876,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
         if (!made.expression.range.known) made.expression = entry->expression;
         *entry = made;
     }
-    /* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
-    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, made.unit, -1);
-    if (type == OP_LEAVEEVAL) recording.units[made.unit].parser = NULL;
+    report_body(aTHX_ checked, type);
     return checked;
 }
 
