@@ -20,14 +20,18 @@ sub start ($class, @paths) {
     return;
 }
 
-my (@recorded, $dereferences);
+# Of the last recording: what is not looked at yet, with the lines of the files as they were then
+my (@recorded, %recorded_lines);
+my $dereferences;
 
 sub stop ($class) {
     my ($found, $recorded) = _stop();
-    @recorded     = @$recorded;
-    $dereferences = undef;
-
     my %lines;
+    $lines{ $_->{file} } //= _read_lines($_->{file}) for @$recorded;
+    undef $dereferences;
+    @recorded       = @$recorded;
+    %recorded_lines = %lines;
+
     for my $operator (@$found) {
         if (my $place = delete $operator->{string}) {
             my $string = _start_of_string($place, $lines{ $operator->{file} } //= _read_lines($operator->{file}));
@@ -49,13 +53,12 @@ sub stop ($class) {
 # To find the places takes time, and not every caller needs them
 sub dereferences ($class) {
     return $dereferences //= do {
-        my %lines;
         my @found;
         for my $dereference (splice @recorded) {
-            my $lines = $lines{ $dereference->{file} } //= _read_lines($dereference->{file});
-            $dereference->{operand} = _dereferenced((delete $dereference->@{ qw(operand end) }), $lines) or next;
+            $dereference->{operand} = _dereferenced((delete $dereference->@{ qw(operand end) }), $recorded_lines{ $dereference->{file} }) or next;
             push @found, $dereference;
         }
+        %recorded_lines = ();
         \@found;
     };
 }
@@ -69,7 +72,7 @@ sub _dereferenced ($places, $end, $lines) {
     $sign = substr $sign, $places->[9];
     if ($end == $AS_NAME) {
         my ($line, $column) = @$places;
-        return if $sign !~ /\A(\$+(?:::)?[\w\x80-\xff]+(?:(?:::|')[\w\x80-\xff]+)*)/a;
+        return if $sign !~ /\A(\$+(?:::)?[\w\x80-\xff]+(?:(?:::|')[\w\x80-\xff]+)*(?:::)?)/a;
         return { line => $line, column => $column, end_line => $line, end_column => $column + length $1 };
     }
     return if $sign !~ ($end == $IN_BLOCK ? qr/\A\}/ : qr/\A(?:->|[\[{(])/);

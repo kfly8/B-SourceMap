@@ -3,14 +3,21 @@
 # change what B::Deparse makes of the file.
 use v5.38;
 use B::SourceMap;
+use File::Spec ();
 use File::Temp ();
 use POSIX ();
 
 my $directory = File::Temp->newdir;
 my $failed    = 0;
 for my $file (@ARGV) {
-    my @lines = read_lines($file);
-    my ($changed, $count) = with_parentheses($file, @lines);
+    my @lines  = read_lines($file);
+    my @places = dereferences_in($file);
+    if (!@places) {
+        say "FAIL     0 $file: nothing is found, or it cannot be loaded";
+        $failed = 1;
+        next;
+    }
+    my ($changed, $count) = with_parentheses(\@places, @lines);
     my ($before, $after)  = map { deparsed($_) } join('', @lines), $changed;
     printf "%s %5d %s\n", $before eq $after ? 'ok  ' : 'FAIL', $count, $file;
     $failed ||= $before ne $after;
@@ -26,22 +33,23 @@ sub read_lines ($file) {
 sub dereferences_in ($file) {
     my $pid = open(my $in, '-|') // die "fork: $!\n";
     if (!$pid) {
-        open STDERR, '>', '/dev/null';
+        open my $out, '>&', \*STDOUT or die $!;
+        open $_, '>', '/dev/null' for \*STDOUT, \*STDERR;
         B::SourceMap->start($file);
-        eval { require $file };
+        my $is_loaded = eval { require File::Spec->rel2abs($file) };
         B::SourceMap->stop;
-        say join ' ', $_->{operand}->@{ qw(line column end_line end_column) } for B::SourceMap->dereferences->@*;
-        close STDOUT;
+        say $out join ' ', $_->{operand}->@{ qw(line column end_line end_column) } for $is_loaded ? B::SourceMap->dereferences->@* : ();
+        close $out;
         POSIX::_exit(0);
     }
     my %seen;
     return map { [split] } grep { !$seen{$_}++ } <$in>;
 }
 
-sub with_parentheses ($file, @lines) {
+sub with_parentheses ($places, @lines) {
     my @added;    # each as [ line, column, text ]
     my $count = 0;
-    for my $place (dereferences_in($file)) {
+    for my $place (@$places) {
         my ($opening, $closing) = parentheses_for($place, @lines) or next;
         push @added, [ $place->@[ 0, 1 ], $opening, 1 ], [ $place->@[ 2, 3 ], $closing, 0 ];
         $count++;

@@ -55,7 +55,7 @@ subtest 'a subscript' => sub {
 
 subtest 'all of it' => sub {
     is dereferences_in('sub { @$x; %$x; $$x; $#$x; $#{$x}; &$x; &$x(1) }'), [ map { "$_ \$x" } qw(rv2av rv2hv rv2sv rv2av rv2av rv2cv rv2cv) ], 'a name';
-    is dereferences_in('sub { @$$x; @$Other::x; @$名前 }'), [ 'rv2sv $x', 'rv2av $$x', 'rv2av $Other::x', 'rv2av $名前' ], 'other names';
+    is dereferences_in('sub { @$$x; @$Other::x; @$名前; @$Other:: }'), [ 'rv2sv $x', 'rv2av $$x', 'rv2av $Other::x', 'rv2av $名前', 'rv2av $Other::' ], 'other names';
     is dereferences_in('sub { @{ $x->{a} }; %{f()}; ${ $x } }'), [ 'rv2hv $x', 'rv2av $x->{a}', 'rv2hv f()', 'rv2sv $x' ], 'a block';
     is dereferences_in('sub { $x->@*; $x->%*; $x->$*; $x->$#*; $x->&* }'), [ map { "$_ \$x" } qw(rv2av rv2hv rv2sv rv2av rv2cv) ], 'behind it';
 };
@@ -92,5 +92,10 @@ subtest 'a multideref' => sub {
     }
     ref_is(B::SourceMap->dereferences, $dereferences, 'the same when asked again');
 };
+
+my $gone = write_module('sub { $x->{a} }' =~ s/\A/no strict; /r);
+B::SourceMap->record($gone, sub { require $gone });
+unlink $gone or die $!;
+is scalar(B::SourceMap->dereferences->@*), 1, 'after the file is gone';
 
 done_testing;
