@@ -79,6 +79,17 @@ the parser has read ahead, to know that the expression is complete.
   the condition, as in `return CORE::length($x) ? 1 : 2`: the height of `return` is not known there.
 - Nor is it known with a here-document in between, as nothing can be written behind its last line.
 
+## What is dereferenced
+
+`$x->{a}`, `$x->name` and `@{ $x }` also have an operand, but what is around it is not an operator with a height of its own. The
+lexer reads the name in `->name` and in `{name}` together with the sign before it, and calls no hook in between, so the sign seems
+to be one higher than it is. The number of parts that the parser has just read tells the form, and from there the sign is looked
+for: the last `->`, or the bracket at the end when none is in front of it, as in `$x->{a}{b}`. The operand starts as the one of an
+operator does. After a sigil it is a block, or a name.
+
+The optimizer makes a single `multideref` of `$x->{a}[0]{b}`. All that it keeps of the ops before is the one that runs first, as its
+child. So each dereference comes with the address of this op, and with the number of the ones inside of it.
+
 ## When the ops are read
 
 The ops of a sub or a file are looked at when perl makes its last op, `leavesub` or `leaveeval`: all of them are there,
@@ -119,6 +130,7 @@ Each one was a real defect of an earlier version. The tests keep them away.
   that op is what changed. This does not depend on how the place was found.
 - It also puts parentheses around each condition, which must not change any op, and another operator in front of
   these, which must get all of the condition as its operand.
+- `author/verify-dereferences.pl` puts parentheses around all that is dereferenced, and compares what `B::Deparse` makes of both.
 - `t/03_property.t` makes expressions at random, together with the places of their operators.
 - `t/02_same_optree.t` compares the ops with and without the hooks.
 - `t/04_again.t` lets Perl reuse the memory of many ops.

@@ -39,11 +39,15 @@ typedef struct {
     place_t before;
 } range_t;
 
-/* An operator with its operands, when the op is made. */
+/* How the end of what is dereferenced is known */
+typedef enum { NOT_DEREFERENCED, BEFORE_SIGN, IN_BLOCK, AS_NAME } dereferenced_t;
+
+/* An operator with its operands, when the op is made. Or what is dereferenced, or has a method called on it. */
 typedef struct {
     range_t range;
     place_t operator;
     bool    has_end;
+    dereferenced_t dereferenced;
 } expression_t;
 
 /* One run of the parser over one file. A file that carries others inside, as App::FatPacker
@@ -99,6 +103,7 @@ static PER_THREAD struct {
     UV       entry_size;
     UV       entry_count;
     AV      *results;
+    AV      *dereferences;
 } recording;
 
 static Perl_check_t previous_check[MAXO];
@@ -246,6 +251,9 @@ static Size_t next_of(const unit_t *unit, Size_t i, const char *texts) {
     }
     return i;
 }
+
+static bool is_method(int type) { return type == OP_METHOD || type == OP_METHOD_NAMED || type == OP_METHOD_SUPER || type == OP_METHOD_REDIR || type == OP_METHOD_REDIR_SUPER; }
+static bool is_dereference(int type) { return type == OP_RV2SV || type == OP_RV2AV || type == OP_RV2HV || type == OP_RV2CV || is_method(type); }
 
 /* ---- Where the lexer is ---- */
 
@@ -402,22 +410,11 @@ static Size_t start_of_operand(const token_t *tokens, Size_t operator, U32 depth
     return start;
 }
 
-/* A ? B : C, or A OPERATOR B: the operator is one above A, and all that follows is higher. */
-static expression_t expression_now(pTHX_ const unit_t *unit) {
-    const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
+/* What starts at the operand before the operator. What ends it is not known here. */
+static expression_t expression_from(const unit_t *unit, Size_t operator, U32 depth) {
     const token_t *tokens = unit->tokens;
-    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE };
-    Size_t start = unit->count, operator;
-    /* The parser holds the token after the expression, but not at the end of a string eval. The hooks do not tell of
-     * CORE::if, nor of the x of x3. */
-    if (start && !tokens[start - 1].depth) {
-        found.range.before = tokens[--start].start;
-        found.has_end = PL_parser->yychar != NO_LOOKAHEAD && found.range.before >= place_of(aTHX_ PL_parser->oldbufptr);
-    }
-    while (start && tokens[start - 1].depth > depth + 1) start--;
-    if (!start || tokens[start - 1].depth != depth + 1) return found;
-    operator = --start;
-    start = start_of_operand(tokens, operator, depth);
+    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED };
+    const Size_t start = start_of_operand(tokens, operator, depth);
     if (start == operator) return found;
     if (start) {
         const token_t *before = &tokens[start - 1];
@@ -429,6 +426,28 @@ static expression_t expression_now(pTHX_ const unit_t *unit) {
     found.range.first = tokens[start].is_quote ? 0 : tokens[start].start;
     found.range.known = TRUE;
     found.operator = tokens[operator].start;
+    return found;
+}
+
+/* A ? B : C, or A OPERATOR B: the operator is one above A, and all that follows is higher. */
+static expression_t expression_now(pTHX_ const unit_t *unit) {
+    const U32 depth = PL_parser->ps - PL_parser->stack - PL_parser->yylen + 1;
+    const token_t *tokens = unit->tokens;
+    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED };
+    Size_t start = unit->count;
+    place_t end = 0;
+    bool has_end = FALSE;
+    /* The parser holds the token after the expression, but not at the end of a string eval. The hooks do not tell of
+     * CORE::if, nor of the x of x3. */
+    if (start && !tokens[start - 1].depth) {
+        end = tokens[--start].start;
+        has_end = PL_parser->yychar != NO_LOOKAHEAD && end >= place_of(aTHX_ PL_parser->oldbufptr);
+    }
+    while (start && tokens[start - 1].depth > depth + 1) start--;
+    if (!start || tokens[start - 1].depth != depth + 1) return found;
+    found = expression_from(unit, start - 1, depth);
+    found.range.before = end;
+    found.has_end = has_end;
     return found;
 }
 
@@ -643,20 +662,23 @@ static bool has_here_document(const unit_t *unit, range_t range) {
     return FALSE;
 }
 
-static void store_range(pTHX_ HV *result, const char *name, const unit_t *unit, range_t range) {
-    const Size_t end = range.known ? token_from(unit, range.before) : 0;
+static AV *places_of(pTHX_ const unit_t *unit, range_t range) {
+    const Size_t end = token_from(unit, range.before);
     /* Of if (CORE::time) no token is known. */
     const place_t last = end && unit->tokens[end - 1].start > range.after ? unit->tokens[end - 1].start : range.after;
     /* The place of a value is a guess, that is wrong for a string of several lines. */
     const place_t gap = end > 1 && last > range.after && unit->tokens[end - 1].is_value ? unit->tokens[end - 2].end : last;
     const place_t places[] = { range.after, range.first, gap, last, range.before };
-    AV *list;
+    AV *list = newAV();
     int i;
-    if (!range.known || has_here_document(unit, range)) return;
-    list = newAV();
     for (i = 0; i < 5; i++) { av_push(list, newSVuv(PLACE_LINE(places[i]))); av_push(list, newSVuv(PLACE_COLUMN(places[i]))); }
     av_push(list, newSVuv(range.after_name));
-    (void)hv_store(result, name, strlen(name), newRV_noinc((SV *)list), 0);
+    return list;
+}
+
+static void store_range(pTHX_ HV *result, const char *name, const unit_t *unit, range_t range) {
+    if (!range.known || has_here_document(unit, range)) return;
+    (void)hv_store(result, name, strlen(name), newRV_noinc((SV *)places_of(aTHX_ unit, range)), 0);
 }
 
 static void describe(pTHX_ HV *result, const unit_t *unit, SSize_t token, reach_t whole, expression_t expression) {
@@ -709,7 +731,7 @@ static const OP *replacement_of(const OP *op) { return op->op_type == OP_SUBST ?
 
 /* What is known of the op. There is nothing when it is not from a wanted file, or from before the start. */
 static const entry_t *recorded_entry(pTHX_ const OP *op) {
-    static const entry_t no_entry = { NULL, NO_UNIT, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE } };
+    static const entry_t no_entry = { NULL, NO_UNIT, FALSE, 0, { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED } };
     const entry_t *entry = entry_of(op);
     return entry->op && entry->unit != NO_UNIT && recording.units[entry->unit].parser == PL_parser ? entry : &no_entry;
 }
@@ -747,6 +769,122 @@ static void describe_concat(pTHX_ HV *result, const OP *op) {
     (void)hv_stores(result, "multiconcat", newRV_noinc((SV *)addresses));
 }
 
+/* ---- What is dereferenced ---- */
+
+/* The optimizer makes one multideref of all of $x->{a}[0]{b}, later than this, and puts it where the outermost subscript was.
+ * Of the ops inside it keeps the first one that runs, which is the innermost one when all subscripts are simple. The level is
+ * the number of dereferences inside of this one. */
+typedef struct {
+    const OP *innermost;
+    U32       level;
+} chain_t;
+
+static chain_t chain_of(const OP *op) {
+    chain_t chain = { op, 0 };
+    U32 count = 0;
+    while (chain.innermost->op_flags & OPf_KIDS) {
+        const int type = chain.innermost->op_type;
+        const OP *kid = cUNOPx(chain.innermost)->op_first;
+        const bool is_variable = kid->op_type == OP_GV;
+        const bool dereferences = !is_variable && (type == OP_RV2AV || type == OP_RV2HV);
+        if (!dereferences && type != OP_AELEM && type != OP_HELEM && !(is_variable && (type == OP_RV2AV || type == OP_RV2HV || type == OP_RV2SV))) break;
+        if (dereferences) count++;
+        chain.innermost = kid;
+    }
+    if (count) chain.level = count - 1;
+    return chain;
+}
+
+/* @$name or @{ BLOCK }: a sigil, and what follows is higher */
+static expression_t dereferenced_after_sigil(pTHX_ const unit_t *unit) {
+    const U32 depth = PL_parser->ps - PL_parser->stack - 1;
+    const token_t *tokens = unit->tokens;
+    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED };
+    Size_t start = unit->count, end;
+    while (start && (!tokens[start - 1].depth || tokens[start - 1].depth > depth)) start--;
+    if (!start || start == unit->count || tokens[start - 1].depth != depth || !listed(" $ @ % & ", tokens[start - 1].text)) return found;
+    found.operator = tokens[start - 1].start;
+    if (*tokens[start].text == '{') {
+        end = next_of(unit, start + 1, " } ");
+        if (end == unit->count) return found;
+        found.range.after = tokens[start].end;
+        found.range.first = tokens[start + 1].start;
+        found.range.before = tokens[end].start;
+        found.dereferenced = IN_BLOCK;
+    }
+    else if (*tokens[start].text == '$') {
+        found.range.after = found.range.first = found.range.before = tokens[start].start;
+        found.dereferenced = AS_NAME;
+    }
+    found.range.known = found.dereferenced != NOT_DEREFERENCED;
+    return found;
+}
+
+/* The last "->" that is not in brackets, or the count when there is none in what the parser has just read */
+static Size_t last_arrow(const unit_t *unit, Size_t i, U32 depth) {
+    const token_t *tokens = unit->tokens;
+    while (i) {
+        if (is_close(&tokens[--i]) && !to_opening(tokens, &i)) break;
+        /* new NAME LIST */
+        if (tokens[i].depth && tokens[i].depth < depth) break;
+        if (strEQ(tokens[i].text, "->")) return i;
+    }
+    return unit->count;
+}
+
+/* The "->" after what is dereferenced, or the bracket when there is none, as in $x->[0][1]. Or the count, when not found.
+ * The height of these is not of use: the lexer reads the name in ->name and {name} together with them. */
+static Size_t sign_of_dereference(pTHX_ const unit_t *unit, U32 depth, bool is_method) {
+    const token_t *tokens = unit->tokens;
+    Size_t i = unit->count;
+    if (i && PL_parser->yychar != NO_LOOKAHEAD) i--;
+    if (is_method || !i || !is_close(&tokens[i - 1])) return last_arrow(unit, i, depth);
+    i--;
+    if (!to_opening(tokens, &i)) return unit->count;
+    return i && strEQ(tokens[i - 1].text, "->") ? i - 1 : i;
+}
+
+/* What the parser has just read as LEFT->[...], LEFT->method and the like, or as LEFT[...] after another subscript */
+static expression_t dereferenced_now(pTHX_ const unit_t *unit, const OP *op, int type) {
+    const int length = PL_parser->yylen;
+    const U32 depth = PL_parser->ps - PL_parser->stack - length + 1;
+    expression_t found = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED };
+    Size_t sign;
+    if (is_method(type)) { if (length != 3 && length != 6) return found; }
+    /* The name of a variable or a sub */
+    else if (!(op->op_flags & OPf_KIDS) || cUNOPx(op)->op_first->op_type == OP_CONST || cUNOPx(op)->op_first->op_type == OP_GV) return found;
+    else if (length == 2) return dereferenced_after_sigil(aTHX_ unit);
+    if (length < 3) return found;
+    sign = sign_of_dereference(aTHX_ unit, depth, is_method(type));
+    if (sign == unit->count || (unit->tokens[sign].depth && unit->tokens[sign].depth <= depth)) return found;
+    found = expression_from(unit, sign, depth);
+    found.range.before = found.operator;
+    if (found.range.known) found.dereferenced = BEFORE_SIGN;
+    return found;
+}
+
+static void report_dereference(pTHX_ const OP *op, const entry_t *entry) {
+    const int type = op->op_type == OP_NULL ? (int)op->op_targ : op->op_type;
+    const unit_t *unit;
+    chain_t chain;
+    HV *result;
+    if (!entry->op || !entry->expression.dereferenced || !is_dereference(type)) return;
+    unit = &recording.units[entry->unit];
+    if (has_here_document(unit, entry->expression.range)) return;
+    result = newHV();
+    (void)hv_stores(result, "op", newSVpv(PL_op_name[type], 0));
+    (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
+    if (type == OP_RV2AV || type == OP_RV2HV) {
+        chain = chain_of(op);
+        (void)hv_stores(result, "innermost", newSVuv(PTR2UV(chain.innermost)));
+        (void)hv_stores(result, "level", newSVuv(chain.level));
+    }
+    (void)hv_stores(result, "file", newSVpv(unit->name, 0));
+    (void)hv_stores(result, "end", newSVuv(entry->expression.dereferenced));
+    (void)hv_stores(result, "operand", newRV_noinc((SV *)places_of(aTHX_ unit, entry->expression.range)));
+    av_push(recording.dereferences, newRV_noinc((SV *)result));
+}
+
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
 static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0, 0 };
@@ -762,6 +900,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
         result = new_result(aTHX_ op, parent);
         parent = av_top_index(recording.results);
     }
+    report_dereference(aTHX_ op, entry);
     if (written) whole = report(aTHX_ written, unit, parent);
     for (i = 0; kid; kid = OpSIBLING(kid), i++) {
         const reach_t reach = only_in(unit, report(aTHX_ kid, unit, parent));
@@ -867,6 +1006,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
     else {
         made.at = place_now(aTHX_ unit);
         if (completes_expression(aTHX_ type)) made.expression = expression_now(aTHX_ unit);
+        else if (is_dereference(type)) made.expression = dereferenced_now(aTHX_ unit, op, type);
     }
     entry = remember(op); made.op = op; *entry = made;
     checked = previous_check[type](aTHX_ op);
@@ -913,24 +1053,26 @@ _start(AV *paths)
     recording.paths = newAV();
     for (i = 0; i <= av_top_index(paths); i++) av_push(recording.paths, newSVsv(*av_fetch(paths, i, FALSE)));
     recording.results = newAV();
+    recording.dereferences = newAV();
     recording.entry_size = 4096; Newxz(recording.entries, recording.entry_size, entry_t);
     recording.active = TRUE;
 
-SV *
+# The operators, and what is dereferenced
+void
 _stop()
   PREINIT:
     U32 i;
-  CODE:
+  PPCODE:
     if (!recording.active) croak("B::SourceMap is not recording");
     recording.active = FALSE;
     for (i = 0; i < recording.unit_count; i++) { Safefree(recording.units[i].name); Safefree(recording.units[i].tokens); }
     Safefree(recording.units); recording.units = NULL; recording.unit_count = 0;
     Safefree(recording.entries); recording.entries = NULL; recording.entry_size = recording.entry_count = 0;
     SvREFCNT_dec(recording.paths); recording.paths = NULL;
-    RETVAL = newRV_noinc((SV *)recording.results);
-    recording.results = NULL;
-  OUTPUT:
-    RETVAL
+    EXTEND(SP, 2);
+    mPUSHs(newRV_noinc((SV *)recording.results));
+    mPUSHs(newRV_noinc((SV *)recording.dereferences));
+    recording.results = recording.dereferences = NULL;
 
 SV *
 _tokens()
