@@ -36,6 +36,7 @@ is strings_in("sub { \$y = qq\n{r\$x} . qq # comment\n{s\$x} }"), [ "qq\n", 'qq 
 is strings_in("sub { f(<<A, <<~\"B\") }\n1 \$x\nA\n  2 \$x\n  B\n"), [ '<<A, <', '<<~"B"' ], 'here-documents';
 is strings_in('sub { qq{l$x@{[ $x . "m$x" ]}} }'), ['qq{l$x'], 'not the ones inside of another';
 is warnings { strings_in(qq{\n#line 100000\nsub { "t \$x" }}) }, [], 'no warning for a line that does not exist';
+is strings_in('sub { print $qq "u $x"; print {$::qq} "v $x" }'), [ '"u $x"', '"v $x"' ], 'after a file handle with the name of a quote';
 is strings_in('sub { $y =~ s/a/"n $x"/e; $y =~ /o$x/ }'), [], 'not in a pattern or its replacement';
 is strings_in('sub { $y . $x; "p" . $x; "$x" }'), [], 'no string with a concatenation';
 

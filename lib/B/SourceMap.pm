@@ -114,7 +114,7 @@ sub _start_of_string ($place, $lines) {
     my $first  = $line;
     my $before = substr $lines->[ $line - 1 ], 0, $column;
     $before = $lines->[ --$first - 1 ] . $before while $first > 1 && $before !~ /\S/;
-    return { line => $first, column => $-[0] } if $before =~ ($is_here_document ? qr/<<~?\s*\z/ : qr/\bqq\s*\z/);
+    return { line => $first, column => $-[0] } if $before =~ ($is_here_document ? qr/<<~?\s*\z/ : qr/(?<![\$\@%&*:])\bqq\s*\z/);
 
     ($line, $column) = _start_of({ line => $line, column => $column, end_line => scalar @$lines }, $lines) or return;
     return if substr($lines->[ $line - 1 ], $column) !~ ($is_here_document ? qr/\A<</ : qr/\A(?:"|qq\b)/);
