@@ -69,6 +69,8 @@ my \$x = 1;
 #line 7 "$directory/program.pl"
 \$x -= 2;
 END
+write_file 'Generated.pm', "package Generated;\nmy \$x = 1;\nsub f { \$x - 1 }\n\$x += 1;\n#line 1 \"template\"\n\$x *= 2;\n1;\n";
+is output_of("BEGIN { require Recorder; Recorder->import('Generated.pm') } use Generated;"), '-:3:11 +=:4:3', 'a file that ends as another one';
 is output_of('sub f { $_[0] + 1 }', '-MRecorder'), '+:1:14', 'a program without statements';
 is output_of('', '-MRecorder'), '', 'an empty program';
 

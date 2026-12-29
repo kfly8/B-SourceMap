@@ -86,7 +86,7 @@ and the optimizer has not changed any. The main program has no such op. The opti
 `$x . '-' . $y` is a `multiconcat`. Before that, perl goes through all of the statements, which leaves the last one in
 `PL_curcop`, and makes an `enter`. This is when `B::SourceMap` looks at it.
 
-The `multiconcat` takes the place of the last `concat`, or of the `stringify` or the `sassign` directly around it. Which one
+The `multiconcat` takes the place of the outermost `concat`, or of the `stringify` or the `sassign` directly around it. Which one
 depends on the version of perl, so all of them are reported.
 
 ## A last check

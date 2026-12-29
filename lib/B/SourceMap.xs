@@ -823,15 +823,29 @@ static bool completes_expression(pTHX_ int type) {
     return PL_parser->yylen == length && texts_of(type);
 }
 
+/* The last file can be one that is not wanted, after a #line */
+static void report_all(pTHX_ const OP *root) {
+    U32 i;
+    for (i = 0; i < recording.unit_count; i++) if (recording.units[i].parser == PL_parser) { (void)report(aTHX_ root, i, -1); return; }
+}
+
 /* The main program is no sub, and there is no op like OP_LEAVEEVAL for it. But at its end perl adds an "enter", right after it has
  * gone through all the statements. The last one still is the current one then, which is never so while perl reads on. */
 static void report_main_program(pTHX) {
     const OP *root = (const OP *)PL_curcop, *up;
-    U32 i;
     if (!recording.active || !PL_parser || PL_parser->yychar != 0 || PL_main_root || PL_compcv != PL_main_cv) return;
     if (!root || root == (const OP *)&PL_compiling) return;
     while ((up = op_parent((OP *)root))) root = up;
-    for (i = recording.unit_count; i-- > 0;) if (recording.units[i].parser == PL_parser) { (void)report(aTHX_ root, i, -1); return; }
+    report_all(aTHX_ root);
+}
+
+/* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
+static void report_body(pTHX_ const OP *op, int type) {
+    U32 i;
+    if (!recording.active || !op || (type != OP_LEAVESUB && type != OP_LEAVESUBLV && type != OP_LEAVEEVAL)) return;
+    report_all(aTHX_ op);
+    /* The next file can have a parser at the same address */
+    if (type == OP_LEAVEEVAL) for (i = 0; i < recording.unit_count; i++) if (recording.units[i].parser == PL_parser) recording.units[i].parser = NULL;
 }
 
 static OP *on_check(pTHX_ OP *op, int type) {
@@ -842,6 +856,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
     if (!unit) {
         checked = previous_check[type](aTHX_ op);
         forget(checked);
+        report_body(aTHX_ checked, type);
         return checked;
     }
     Zero(&made, 1, entry_t);
@@ -861,9 +876,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
         if (!made.expression.range.known) made.expression = entry->expression;
         *entry = made;
     }
-    /* The body of a sub or of a file is complete, and Perl has not optimized it yet. */
-    if (checked && (type == OP_LEAVESUB || type == OP_LEAVESUBLV || type == OP_LEAVEEVAL)) (void)report(aTHX_ checked, made.unit, -1);
-    if (type == OP_LEAVEEVAL) recording.units[made.unit].parser = NULL;
+    report_body(aTHX_ checked, type);
     return checked;
 }
 

@@ -110,8 +110,9 @@ sub _start_of ($at, $lines) {
 # behind the qq or the <<.
 sub _start_of_string ($place, $lines) {
     my ($line, $column, $is_here_document) = @$place;
+    return if $line > @$lines;
     my $first  = $line;
-    my $before = substr $lines->[ $line - 1 ] // '', 0, $column;
+    my $before = substr $lines->[ $line - 1 ], 0, $column;
     $before = $lines->[ --$first - 1 ] . $before while $first > 1 && $before !~ /\S/;
     return { line => $first, column => $-[0] } if $before =~ ($is_here_document ? qr/<<~?\s*\z/ : qr/\bqq\s*\z/);
 
@@ -299,7 +300,7 @@ C<<< <<END >>> of a here-document.
     [ 4363052136, 4363052200 ]
 
 For a C<concat>. The optimizer of perl makes a single op, a C<multiconcat>, of all of C<$x . '-' . $y> or
-C<"$x and $y">. It is made after this module has seen the ops, and has one of these addresses.
+C<"$x and $y">, after this module has seen the ops. It has one of these addresses of the outermost C<concat>.
 
 =back
 

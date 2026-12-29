@@ -148,7 +148,7 @@ must not be loaded yet. Each operator is a hash:
     ```
 
     For a `concat`. The optimizer of perl makes a single op, a `multiconcat`, of all of `$x . '-' . $y` or
-    `"$x and $y"`. It is made after this module has seen the ops, and has one of these addresses.
+    `"$x and $y"`, after this module has seen the ops. It has one of these addresses of the outermost `concat`.
 
 ## start, stop
 

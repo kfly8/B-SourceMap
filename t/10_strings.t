@@ -35,6 +35,7 @@ is strings_in("sub { f(qq#p\$x#,\n\"q\$x\") }"), [ 'qq#p$x', '"q$x")' ], 'a quot
 is strings_in("sub { \$y = qq\n{r\$x} . qq # comment\n{s\$x} }"), [ "qq\n", 'qq # c' ], 'a line break after the qq';
 is strings_in("sub { f(<<A, <<~\"B\") }\n1 \$x\nA\n  2 \$x\n  B\n"), [ '<<A, <', '<<~"B"' ], 'here-documents';
 is strings_in('sub { qq{l$x@{[ $x . "m$x" ]}} }'), ['qq{l$x'], 'not the ones inside of another';
+is warnings { strings_in(qq{\n#line 100000\nsub { "t \$x" }}) }, [], 'no warning for a line that does not exist';
 is strings_in('sub { $y =~ s/a/"n $x"/e; $y =~ /o$x/ }'), [], 'not in a pattern or its replacement';
 is strings_in('sub { $y . $x; "p" . $x; "$x" }'), [], 'no string with a concatenation';
 
@@ -74,8 +75,9 @@ for my $code (
     "\$y = <<END;\n\$x b\nEND\n",
 ) {
     our $sub;
-    my $path         = write_module("no strict; my (\$x, \$y, \%h); \$main::sub = sub { $code }");
-    my %is_candidate = map { $_ => 1 } map { ($_->{multiconcat} // [])->@* } B::SourceMap->record($path, sub { require $path })->@*;
+    my $path = write_module("no strict; my (\$x, \$y, \%h); \$main::sub = sub { $code }");
+    my ($outermost) = grep { $_->{op} eq 'concat' } B::SourceMap->record($path, sub { require $path })->@*;
+    my %is_candidate = map { $_ => 1 } $outermost->{multiconcat}->@*;
     my @found        = addresses_of('multiconcat', $sub);
     is scalar(@found), 1, 'one op for ' . $code =~ s/\n/\\n/gr;
     ok $is_candidate{ $found[0] // '' }, 'its address is known';
