@@ -71,9 +71,9 @@ sub parentheses_for ($place, @lines) {
     my $text   = join '', @inside;
     # A class, a block with statements, or @ $x, which looks like $y % $x->{a}
     return if $text =~ /\A[\w:']+\z/ && $text ne 'shift' || $text =~ /;/ || $before =~ /[\@%&]\s+\z/;
-    return ('{', '}') if $before =~ /[\$\@%&#]\z/;
+    return ('{', '}') if $before =~ /(?:[\$\@%#]|(?<!&)&)\z/;
     # (...){a} is something else
-    return (' +(', $after =~ /\A\s*[\[({]/ ? ')->' : ')');
+    return (' +(', $after =~ /\A(?:\s|#[^\n]*\n)*[\[({]/ ? ')->' : ')');
 }
 
 # Nothing when it does not compile
