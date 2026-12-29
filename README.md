@@ -158,7 +158,8 @@ my $dereferences = B::SourceMap->dereferences;
 ```
 
 Returns a reference to an array of what is dereferenced, or has a method called on it, in the last recording: `$user` and
-`$user->{plan}` in `$user->{plan}->name`. Each one is a hash. Those whose place is not known are left out.
+`$user->{plan}` in `$user->{plan}->name`. Each one is a hash. Those whose place is not known are left out, such as
+what is in a quote, and the `${$x}` of `@${$x}`.
 
 - op, address, file
 

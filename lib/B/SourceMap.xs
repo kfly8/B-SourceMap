@@ -857,6 +857,8 @@ static expression_t dereferenced_now(pTHX_ const unit_t *unit, const OP *op, int
     if (length < 3) return found;
     sign = sign_of_dereference(aTHX_ unit, depth, is_method(type));
     if (sign == unit->count || (unit->tokens[sign].depth && unit->tokens[sign].depth <= depth)) return found;
+    /* new NAME $x->{a}: here it is a part of the list */
+    if (is_method(type) && unit->tokens[sign].depth > depth + 2) return found;
     found = expression_from(unit, sign, depth);
     found.range.before = found.operator;
     if (found.range.known) found.dereferenced = BEFORE_SIGN;

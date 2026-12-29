@@ -39,7 +39,7 @@ subtest 'a method' => sub {
     is dereferences_in('sub { $x->$y; $x->$y(1); $x->${\ "a"}(2) }'), [ 'method $x', 'method $x', 'method $x', 'rv2sv \ "a"' ], 'with a name that is known later';
     is dereferences_in('sub { $x->SUPER::a; $x->Other::a; $x->Other::SUPER::a }'), [ 'method_super $x', 'method_redir $x', 'method_redir_super $x' ], 'of another class';
     is dereferences_in('sub { Some::Class->new->a }'), [ 'method_named Some::Class', 'method_named Some::Class->new' ], 'a class';
-    is dereferences_in('sub { $x->a; new Some 5; new Some::Class(6) }'), ['method_named $x'], 'not in front of the object';
+    is dereferences_in('sub { $x->a; new Some 5; new Some::Class(6); new Some $x->{a} }'), ['method_named $x'], 'not in front of the object';
     is dereferences_in("sub { \$x # one\n  ->a\n  ->b }"), [ 'method_named $x', "method_named \$x # one\n  ->a" ], 'on several lines';
 };
 
@@ -55,7 +55,7 @@ subtest 'a subscript' => sub {
 
 subtest 'all of it' => sub {
     is dereferences_in('sub { @$x; %$x; $$x; $#$x; $#{$x}; &$x; &$x(1) }'), [ map { "$_ \$x" } qw(rv2av rv2hv rv2sv rv2av rv2av rv2cv rv2cv) ], 'a name';
-    is dereferences_in('sub { @$$x; @$Other::x; @$名前; @$Other:: }'), [ 'rv2sv $x', 'rv2av $$x', 'rv2av $Other::x', 'rv2av $名前', 'rv2av $Other::' ], 'other names';
+    is dereferences_in('sub { @$$x; @$Other::x; @$名前; @$Other::; @$a::::b }'), [ 'rv2sv $x', 'rv2av $$x', 'rv2av $Other::x', 'rv2av $名前', 'rv2av $Other::', 'rv2av $a::::b' ], 'other names';
     is dereferences_in('sub { @{ $x->{a} }; %{f()}; ${ $x } }'), [ 'rv2hv $x', 'rv2av $x->{a}', 'rv2hv f()', 'rv2sv $x' ], 'a block';
     is dereferences_in('sub { $x->@*; $x->%*; $x->$*; $x->$#*; $x->&* }'), [ map { "$_ \$x" } qw(rv2av rv2hv rv2sv rv2av rv2cv) ], 'behind it';
 };

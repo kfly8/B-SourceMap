@@ -72,7 +72,7 @@ sub _dereferenced ($places, $end, $lines) {
     $sign = substr $sign, $places->[9];
     if ($end == $AS_NAME) {
         my ($line, $column) = @$places;
-        return if $sign !~ /\A(\$+(?:::)?[\w\x80-\xff]+(?:(?:::|')[\w\x80-\xff]+)*(?:::)?)/a;
+        return if $sign !~ /\A(\$+(?:::)?[\w\x80-\xff]+(?:(?:(?:::)+|')[\w\x80-\xff]+)*(?:::)*)/a;
         return { line => $line, column => $column, end_line => $line, end_column => $column + length $1 };
     }
     return if $sign !~ ($end == $IN_BLOCK ? qr/\A\}/ : qr/\A(?:->|[\[{(])/);
@@ -347,7 +347,8 @@ C<"$x and $y">, after this module has seen the ops. It has one of these addresse
     my $dereferences = B::SourceMap->dereferences;
 
 Returns a reference to an array of what is dereferenced, or has a method called on it, in the last recording: C<$user> and
-C<< $user->{plan} >> in C<< $user->{plan}->name >>. Each one is a hash. Those whose place is not known are left out.
+C<< $user->{plan} >> in C<< $user->{plan}->name >>. Each one is a hash. Those whose place is not known are left out, such as
+what is in a quote, and the C<${$x}> of C<@${$x}>.
 
 =over 4
 

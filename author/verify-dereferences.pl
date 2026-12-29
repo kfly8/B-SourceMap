@@ -19,8 +19,9 @@ for my $file (@ARGV) {
     }
     my ($changed, $count) = with_parentheses(\@places, @lines);
     my ($before, $after)  = map { deparsed($_) } join('', @lines), $changed;
-    printf "%s %5d %s\n", $before eq $after ? 'ok  ' : 'FAIL', $count, $file;
-    $failed ||= $before ne $after;
+    my $is_same = defined $before && defined $after && $before eq $after;
+    printf "%s %5d %s\n", $is_same ? 'ok  ' : 'FAIL', $count, $file;
+    $failed ||= !$is_same;
 }
 exit $failed;
 
@@ -68,13 +69,14 @@ sub parentheses_for ($place, @lines) {
     my $after  = substr($inside[-1], $end_column, length $inside[-1], '') . ($lines[$end_line] // '');
     my $before = substr $inside[0], 0, $column, '';
     my $text   = join '', @inside;
-    # A class, or a block with statements
-    return if $text =~ /\A[\w:']+\z/ && $text ne 'shift' || $text =~ /;/;
+    # A class, a block with statements, or @ $x, which looks like $y % $x->{a}
+    return if $text =~ /\A[\w:']+\z/ && $text ne 'shift' || $text =~ /;/ || $before =~ /[\@%&]\s+\z/;
     return ('{', '}') if $before =~ /[\$\@%&#]\z/;
     # (...){a} is something else
     return (' +(', $after =~ /\A\s*[\[({]/ ? ')->' : ')');
 }
 
+# Nothing when it does not compile
 sub deparsed ($source) {
     open my $out, '>:raw', "$directory/source.pm" or die $!;
     print $out qq{#line 1 "source"\n}, $source;
@@ -85,6 +87,7 @@ sub deparsed ($source) {
         exec $^X, (map { "-I$_" } @INC), '-MO=Deparse,-p,-sC', "$directory/source.pm" or POSIX::_exit(1);
     }
     my $text = join '', grep { !/used only once/ } <$in>;
+    close $in or return undef;
     # @$x is the same as @{$x;}
     1 while $text =~ s/\{(\$+[\w:]+);\}/$1/g;
     return $text;
