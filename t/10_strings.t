@@ -29,6 +29,10 @@ is strings_in('sub { $y .= "e $x" . $x . "f $x" }'), [ '"e $x"', '"f $x"' ], 'be
 is strings_in('sub { return qq{g$x} . qq  (h$x) }'), [ 'qq{g$x', 'qq  (h' ], 'qq';
 is strings_in("sub { \$y = # a \"comment\"\n  \"i \$x\" }"), ['"i $x"'], 'after a comment';
 is strings_in("sub { \"j\n \$x\n\" . \"k \$x\" }"), [ qq{"j\n}, '"k $x"' ], 'of several lines';
+is strings_in(qq{sub { \$y = << "A" }\n1 \$x\nA\n}), ['<< "A"'], 'a here-document after a space';
+is strings_in('sub { $y = 8 << "1 $x"; $y = 8 <<"2 $x" }'), [ '"1 $x"', '"2 $x"' ], 'after a shift, which looks like a here-document';
+is strings_in("sub { f(qq#p\$x#,\n\"q\$x\") }"), [ 'qq#p$x', '"q$x")' ], 'a quote that looks like a comment';
+is strings_in("sub { \$y = qq\n{r\$x} . qq # comment\n{s\$x} }"), [ "qq\n", 'qq # c' ], 'a line break after the qq';
 is strings_in("sub { f(<<A, <<~\"B\") }\n1 \$x\nA\n  2 \$x\n  B\n"), [ '<<A, <', '<<~"B"' ], 'here-documents';
 is strings_in('sub { qq{l$x@{[ $x . "m$x" ]}} }'), ['qq{l$x'], 'not the ones inside of another';
 is strings_in('sub { $y =~ s/a/"n $x"/e; $y =~ /o$x/ }'), [], 'not in a pattern or its replacement';

@@ -21,7 +21,7 @@ write_file 'Recorder.pm', <<'END';
 package Recorder;
 use v5.38;
 use B::SourceMap;
-sub import { B::SourceMap->start($0) }
+sub import ($, @others) { B::SourceMap->start($0, @others) }
 
 # Stopped as late as possible: the ops of the main program still are there
 END {
@@ -57,6 +57,18 @@ print '' if $x > 2;
 END
 is output_of("use v5.38;\nBEGIN { my \$x = 1; \$x + 1 }\nif (0) { \$0 . 1 }\nmy \$y = \$0 x 2;\n__END__\n\$x + 1", '-MRecorder'), '+:2:22 x:4:11',
    'what is gone before the end is left out';
+is output_of('my $x = 1; $x += 1; BEGIN { require Recorder; Recorder->import } $x *= 2;'), '*=:1:68', 'nothing from before the start';
+
+write_file 'other.pl', "\n\n\$x *= 2;\n";
+is output_of(<<"END"), '+=:3:3 *=:3:3 -=:7:3', 'each operator with its own file';
+BEGIN { require Recorder; Recorder->import('$directory/other.pl') }
+my \$x = 1;
+\$x += 1;
+#line 3 "$directory/other.pl"
+\$x *= 2;
+#line 7 "$directory/program.pl"
+\$x -= 2;
+END
 is output_of('sub f { $_[0] + 1 }', '-MRecorder'), '+:1:14', 'a program without statements';
 is output_of('', '-MRecorder'), '', 'an empty program';
 

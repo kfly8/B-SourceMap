@@ -109,13 +109,14 @@ sub _start_of ($at, $lines) {
 # The place of the quote, or of the << of a here-document. The lexer may be in front of the space before it, or already
 # behind the qq or the <<.
 sub _start_of_string ($place, $lines) {
-    my ($line, $column) = _start_of({ line => $place->[0], column => $place->[1], end_line => scalar @$lines }, $lines) or return;
-    my $text = $lines->[ $line - 1 ];
-    if (substr($text, 0, $column) =~ /(\bqq\s*|<<~?)\z/) {
-        $column -= length $1
-    } elsif (substr($text, $column) !~ /\A(?:"|qq\b|<<)/) {
-        return
-    }
+    my ($line, $column, $is_here_document) = @$place;
+    my $first  = $line;
+    my $before = substr $lines->[ $line - 1 ] // '', 0, $column;
+    $before = $lines->[ --$first - 1 ] . $before while $first > 1 && $before !~ /\S/;
+    return { line => $first, column => $-[0] } if $before =~ ($is_here_document ? qr/<<~?\s*\z/ : qr/\bqq\s*\z/);
+
+    ($line, $column) = _start_of({ line => $line, column => $column, end_line => scalar @$lines }, $lines) or return;
+    return if substr($lines->[ $line - 1 ], $column) !~ ($is_here_document ? qr/\A<</ : qr/\A(?:"|qq\b)/);
     return { line => $line, column => $column };
 }
 
