@@ -767,8 +767,17 @@ static void describe_string(pTHX_ HV *result, const OP *op, SSize_t token, reach
     (void)hv_stores(result, "string", newRV_noinc((SV *)place));
 }
 
-/* The optimizer makes one multiconcat of all of "$x and $y", and of sprintf('%s and %s', $x, $y), later than this. It is where the concat was, or where one
- * of the ops directly around it was. */
+/* Whether the optimizer can put the ops inside of this one into it: "$x$y", $s = $x . $y, and $s .= sprintf('%s', $x) */
+static bool is_around_concat(const OP *up, const OP *op) {
+    switch (up->op_type) {
+        case OP_STRINGIFY: case OP_SCALAR: case OP_SASSIGN: return TRUE;
+        case OP_CONCAT: return op->op_type == OP_SPRINTF && up->op_flags & OPf_STACKED;
+        default: return FALSE;
+    }
+}
+
+/* The optimizer makes one multiconcat of all of "$x and $y", and of sprintf('%s and %s', $x, $y), later than this. It is where the
+ * concat was, or where one of the ops directly around it was. */
 static void describe_concat(pTHX_ HV *result, const OP *op) {
     AV *addresses;
     const OP *up = op;
@@ -777,7 +786,7 @@ static void describe_concat(pTHX_ HV *result, const OP *op) {
     do {
         av_push(addresses, newSVuv(PTR2UV(up)));
         up = op_parent((OP *)up);
-    } while (up && (up->op_type == OP_STRINGIFY || up->op_type == OP_SCALAR || up->op_type == OP_SASSIGN));
+    } while (up && is_around_concat(up, op));
     (void)hv_stores(result, "multiconcat", newRV_noinc((SV *)addresses));
 }
 

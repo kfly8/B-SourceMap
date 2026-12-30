@@ -75,7 +75,7 @@ sub _id_of ($op, $cv) {
     $op = $op->first while $op->name =~ /\A(?:null|rv2sv)\z/ && $op->flags & B::OPf_KIDS() && !${ $op->first->sibling };
     return if $op->name !~ /\Agv(?:sv)?\z/;
     my $gv = $op->isa('B::PADOP') ? $cv->PADLIST->ARRAYelt(1)->ARRAYelt($op->padix) : $op->gv;
-    return $gv->SAFENAME =~ /\AOPERAND_([0-9]+)\z/ ? $1 : undef;
+    return $gv->STASH->NAME eq 'main' && $gv->SAFENAME =~ /\AOPERAND_([0-9]+)\z/ ? $1 : undef;
 }
 
 1;

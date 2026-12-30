@@ -90,12 +90,14 @@ subtest 'what is left out' => sub {
 };
 
 subtest 'a sprintf that becomes a multiconcat' => sub {
-    my $path = write_module('sub shown { my $text = sprintf "%s-%s", $_[0], $_[1]; $text } 1');
-    B::SourceMap->record($path, sub { require $path });
-    my ($function) = B::SourceMap->functions->@*;
-    my $op = B::svref_2object(\&main::shown)->ROOT->first->first->sibling;
-    is $op->name, 'multiconcat', 'it does';
-    ok +(grep { $_ == $$op } $function->{multiconcat}->@*), 'its address is one of these';
+    for my $code ('my $text = sprintf "%s-%s", $_[0], $_[1]; $text', '$::text .= sprintf "%s-%s", $_[0], $_[1]; 1') {
+        my $path = write_module("no warnings; sub shown { $code } 1");
+        B::SourceMap->record($path, sub { require $path });
+        my ($function) = B::SourceMap->functions->@*;
+        my $op = B::svref_2object(\&main::shown)->ROOT->first->first->sibling;
+        is $op->name, 'multiconcat', $code;
+        ok +(grep { $_ == $$op } $function->{multiconcat}->@*), 'its address is one of these';
+    }
 };
 
 subtest 'what else is known' => sub {
