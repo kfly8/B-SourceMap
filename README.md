@@ -192,7 +192,7 @@ Returns a reference to an array of the functions of Perl that were called in the
 defined: `print`, `printf`, `say`, `sprintf`, `join`, `pack`, `die`, `warn`, `substr`, `index`, `rindex`, `lc`, `uc`,
 `lcfirst`, `ucfirst`, `fc`, `quotemeta`, `chr`, `ord`, `hex`, `oct`, `int`, `abs`, `sqrt`, `sin`, `cos`, `exp`, `log`,
 and the signs `-` and `~` in front of an operand. Each one is a hash. Those whose operands are not known one by one are left out,
-such as `say qw(a b), $x`, and those about `$_` that do not name it.
+and those about `$_` that do not name it.
 
 - op, address, file, line, column, text
 

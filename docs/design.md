@@ -96,7 +96,7 @@ child. So each dereference comes with the address of this op, and with the numbe
 list. A comma that belongs to one of the operands, as in `say join(',', $x), 1`, is in brackets or higher. So the operands are what is
 between the commas of the right height. A handle, and the parentheses of `say(...)`, make the list one higher each.
 
-The number of the operands has to be the one of the ops. It is not for `qw(a b)`, which is a single token, and then there is no answer.
+The number of the operands has to be the one of the ops. Otherwise there is no answer.
 
 ## When the ops are read
 

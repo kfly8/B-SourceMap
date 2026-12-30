@@ -906,7 +906,7 @@ static const char *name_of_function(int type) {
     switch (type) {
         case OP_PRTF: return "printf";
         case OP_NEGATE: case OP_I_NEGATE: return "-";
-        case OP_COMPLEMENT: case OP_NCOMPLEMENT: case OP_SCOMPLEMENT: return "~";
+        case OP_COMPLEMENT: case OP_NCOMPLEMENT: return "~";    /* not the "~." of OP_SCOMPLEMENT */
         case OP_PRINT: case OP_SAY: case OP_SPRINTF: case OP_JOIN: case OP_PACK: case OP_DIE: case OP_WARN:
         case OP_SUBSTR: case OP_INDEX: case OP_RINDEX:
         case OP_LC: case OP_UC: case OP_LCFIRST: case OP_UCFIRST: case OP_FC: case OP_QUOTEMETA: case OP_CHR: case OP_ORD:
@@ -1051,7 +1051,6 @@ static void report_function(pTHX_ const OP *op, const entry_t *entry) {
         call = without_parentheses(unit, call);
         operands = operands_of_call(aTHX_ unit, &call, av_count(singles));
     }
-    /* A list such as qw(a b) is more than one operand */
     if (!operands) { SvREFCNT_dec_NN(singles); return; }
     result = newHV();
     (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));

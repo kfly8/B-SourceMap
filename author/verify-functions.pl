@@ -40,7 +40,7 @@ exit($failed ? 1 : 0);
 
 sub is_expected ($found, $operand) {
     # Perl makes "$x" of join ',', $x, or a part of a longer string
-    return 1 if $operand->{op} eq 'join' && $operand->{count} == 2 && $found =~ /\A(?:stringify|multiconcat) /;
+    return 1 if $operand->{op} eq 'join' && $operand->{index} == 1 && $operand->{count} == 2 && $found =~ /\A(?:stringify|multiconcat) /;
     return $found eq join ' ', $operand->@{ qw(op index count) };
 }
 

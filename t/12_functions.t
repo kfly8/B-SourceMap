@@ -59,6 +59,7 @@ subtest 'a handle' => sub {
 subtest 'one operand' => sub {
     is functions_in('sub { lc $x->{a}; uc($x) . 1; ord chr $x; int($x) + 1 }'), [ 'lc <$x->{a}>', 'uc <$x>', 'ord <chr $x>', 'chr <$x>', 'int <$x>' ], 'a name';
     is functions_in('sub { -$x; 1 - -$x{a}; ~$x + 1; - f 1, 2 }'), [ '- <$x>', '- <$x{a}>', '~ <$x>', '- <f 1, 2>' ], 'a sign';
+    is functions_in('use feature "bitwise"; sub { ~.$x; ~$x }'), ['~ <$x>'], 'but not the one with a dot';
     is functions_in('sub { lc($x) eq "a" ? 1 : 2; lc $x eq "a" }'), [ 'lc <$x>', 'lc <$x>' ], 'before an operator';
 };
 

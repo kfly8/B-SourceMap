@@ -407,7 +407,7 @@ C<"Hello "> and C<< $user->{name} >> in C<< say "Hello ", $user->{name} >>. Thes
 defined: C<print>, C<printf>, C<say>, C<sprintf>, C<join>, C<pack>, C<die>, C<warn>, C<substr>, C<index>, C<rindex>, C<lc>, C<uc>,
 C<lcfirst>, C<ucfirst>, C<fc>, C<quotemeta>, C<chr>, C<ord>, C<hex>, C<oct>, C<int>, C<abs>, C<sqrt>, C<sin>, C<cos>, C<exp>, C<log>,
 and the signs C<-> and C<~> in front of an operand. Each one is a hash. Those whose operands are not known one by one are left out,
-such as C<say qw(a b), $x>, and those about C<$_> that do not name it.
+and those about C<$_> that do not name it.
 
 =over 4
 
