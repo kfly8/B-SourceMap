@@ -1026,8 +1026,8 @@ static AV *place_of_operand(pTHX_ const unit_t *unit, const call_t *call, Size_t
     AV *places;
     if (is_after_handle) range = expression_from(unit, end, call->depth).range;
     else range.after = unit->tokens[start - 1].end;
-    if (!range.known) return newAV();
     range.before = unit->tokens[end].start;
+    if (!range.known || has_here_document(unit, range)) return newAV();
     places = places_of(aTHX_ unit, range);
     av_push(places, boolSV(!is_after_handle));
     return places;
@@ -1090,8 +1090,11 @@ static void report_function(pTHX_ const OP *op, const entry_t *entry) {
     const OP *kid;
     call_t call = entry->call;
     AV *operands, *singles;
-    if (!entry->op || !call.type || op->op_type != call.type || !(op->op_flags & OPf_KIDS)) return;
+    const char *name = name_of_function(op->op_type);
+    if (!entry->op || !call.type || !name || !(op->op_flags & OPf_KIDS)) return;
     unit = &recording.units[entry->unit];
+    /* Perl may have made something else of it. With "use integer", the op of "-" is another one, too. */
+    if (strNE(name, unit->tokens[call.name].text)) return;
     kid = operand_from(cUNOPx(op)->op_first);
     if (call.has_handle && kid) kid = OpSIBLING(kid);
     singles = newAV();

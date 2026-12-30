@@ -45,6 +45,7 @@ subtest 'a list' => sub {
     is functions_in('sub { say "a, $x", [1, 2], {a => 1}, $x{b}, sub { 1, 2 } }'), ['say <"a, $x"> <[1, 2]> <{a => 1}> <$x{b}> <sub { 1, 2 }>'], 'a comma inside of one';
     is functions_in('sub { say join ",", $x, 1; say lc $x, 1 }'), [ 'say <join ",", $x, 1>', 'join <","> <$x> <1>', 'say <lc $x> <1>', 'lc <$x>' ], 'one in another one';
     is functions_in("sub { say \$x, # one, two\n  \$y\n  , 3 # four\n}"), ["say <\$x> <\$y> <3>"], 'on several lines';
+    is functions_in(qq{sub { say <<END, \$x;\na, b\nEND\n say <<END,\na, b\nEND\n   \$x, 1 }}), [ 'say <<<END> <$x>', 'say <<<END> <?> <1>' ], 'a here-document';
     is functions_in('sub { say "あ", $x; say $あ, 1 }'), [ 'say <"あ"> <$x>', 'say <$あ> <1>' ], 'more than ASCII';
     is functions_in('sub { say $x if $y; say $x for 1; say $x or 1; 1 }'), [ ('say <$x>') x 3 ], 'and what follows';
 };
@@ -59,6 +60,7 @@ subtest 'a handle' => sub {
 subtest 'one operand' => sub {
     is functions_in('sub { lc $x->{a}; uc($x) . 1; ord chr $x; int($x) + 1 }'), [ 'lc <$x->{a}>', 'uc <$x>', 'ord <chr $x>', 'chr <$x>', 'int <$x>' ], 'a name';
     is functions_in('sub { -$x; 1 - -$x{a}; ~$x + 1; - f 1, 2 }'), [ '- <$x>', '- <$x{a}>', '~ <$x>', '- <f 1, 2>' ], 'a sign';
+    is functions_in('use integer; sub { -$x }'), ['- <$x>'], 'of an integer';
     is functions_in('use feature "bitwise"; sub { ~.$x; ~$x }'), ['~ <$x>'], 'but not the one with a dot';
     is functions_in('sub { lc($x) eq "a" ? 1 : 2; lc $x eq "a" }'), [ 'lc <$x>', 'lc <$x>' ], 'before an operator';
 };
