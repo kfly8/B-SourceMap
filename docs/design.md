@@ -98,6 +98,9 @@ between the commas of the right height. A handle, and the parentheses of `say(..
 
 The number of the operands has to be the one of the ops. Otherwise there is no answer.
 
+What is in front of a `=~` starts as the operand of an operator does. But the lexer makes the op of `/PATTERN/` itself, when the `=~` is on
+top of the stack.
+
 ## When the ops are read
 
 The ops of a sub or a file are looked at when perl makes its last op, `leavesub` or `leaveeval`: all of them are there,

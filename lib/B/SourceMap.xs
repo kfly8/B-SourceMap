@@ -767,12 +767,12 @@ static void describe_string(pTHX_ HV *result, const OP *op, SSize_t token, reach
     (void)hv_stores(result, "string", newRV_noinc((SV *)place));
 }
 
-/* The optimizer makes one multiconcat of all of "$x and $y", later than this. It is where the concat was, or where one
+/* The optimizer makes one multiconcat of all of "$x and $y", and of sprintf('%s and %s', $x, $y), later than this. It is where the concat was, or where one
  * of the ops directly around it was. */
 static void describe_concat(pTHX_ HV *result, const OP *op) {
     AV *addresses;
     const OP *up = op;
-    if (op->op_type != OP_CONCAT) return;
+    if (op->op_type != OP_CONCAT && op->op_type != OP_SPRINTF) return;
     addresses = newAV();
     do {
         av_push(addresses, newSVuv(PTR2UV(up)));
@@ -916,6 +916,28 @@ static const char *name_of_function(int type) {
     }
 }
 
+static bool is_match(int type) { return type == OP_MATCH || type == OP_SUBST || type == OP_TRANS || type == OP_TRANSR; }
+static bool binds(const token_t *token) { return strEQ(token->text, "=~") || strEQ(token->text, "!~"); }
+
+/* What is in front of the "=~". The lexer makes the op of /PATTERN/ itself, right after this token, and the parser the one of an
+ * expression that is a pattern. */
+static expression_t matched_now(pTHX_ const unit_t *unit) {
+    static const expression_t none = { { FALSE, FALSE, 0, 0, 0 }, 0, FALSE, NOT_DEREFERENCED };
+    const U32 depth = PL_parser->ps - PL_parser->stack;
+    const Size_t oldest = unit->count > 3 ? unit->count - 3 : 0;
+    expression_t found;
+    Size_t i = unit->count;
+    /* The "m" and the pattern can be tokens, too */
+    while (i > oldest && !binds(&unit->tokens[i - 1])) i--;
+    if (i > oldest && unit->tokens[i - 1].depth == depth) found = expression_from(unit, i - 1, depth - 1);
+    else if (PL_parser->yylen == 3) found = expression_now(aTHX_ unit);
+    else return none;
+    if (!found.range.known) return none;
+    i = token_from(unit, found.operator);
+    found.range.before = found.operator;
+    return i < unit->count && binds(&unit->tokens[i]) ? found : none;
+}
+
 static bool is_comma(const token_t *token) { return !token->is_word && listed(" , => ", token->text); }
 
 /* The name before the operands that end here, or the count when it is not found. It is lower than all of them. */
@@ -1032,16 +1054,44 @@ static AV *operands_of_call(pTHX_ const unit_t *unit, const call_t *call, Size_t
     return NULL;
 }
 
+static void add_function(pTHX_ const OP *op, const unit_t *unit, const token_t *name, AV *operands, AV *singles) {
+    HV *result = newHV();
+    (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
+    (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
+    (void)hv_stores(result, "file", newSVpv(unit->name, 0));
+    (void)hv_stores(result, "text", newSVpv(name->text, 0));
+    (void)hv_stores(result, "line", newSVuv(PLACE_LINE(name->start)));
+    (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(name->start)));
+    (void)hv_stores(result, "operands", newRV_noinc((SV *)operands));
+    (void)hv_stores(result, "singles", newRV_noinc((SV *)singles));
+    describe_concat(aTHX_ result, op);
+    av_push(recording.functions, newRV_noinc((SV *)result));
+}
+
+/* What a pattern is matched against. It can be gone from the ops, as a simple variable is kept in the op of the match. */
+static void report_match(pTHX_ const OP *op, const entry_t *entry) {
+    const range_t range = entry->expression.range;
+    const unit_t *unit;
+    AV *places, *operands, *singles;
+    if (!entry->op || !is_match(op->op_type) || !range.known) return;
+    unit = &recording.units[entry->unit];
+    if (has_here_document(unit, range)) return;
+    places = places_of(aTHX_ unit, range);
+    av_push(places, boolSV(FALSE));
+    operands = newAV();
+    av_push(operands, newRV_noinc((SV *)places));
+    singles = newAV();
+    av_push(singles, boolSV(TRUE));
+    add_function(aTHX_ op, unit, &unit->tokens[token_from(unit, entry->expression.operator)], operands, singles);
+}
+
 static void report_function(pTHX_ const OP *op, const entry_t *entry) {
     const unit_t *unit;
-    const token_t *name;
     const OP *kid;
     call_t call = entry->call;
-    HV *result;
     AV *operands, *singles;
     if (!entry->op || !call.type || op->op_type != call.type || !(op->op_flags & OPf_KIDS)) return;
     unit = &recording.units[entry->unit];
-    name = &unit->tokens[call.name];
     kid = operand_from(cUNOPx(op)->op_first);
     if (call.has_handle && kid) kid = OpSIBLING(kid);
     singles = newAV();
@@ -1051,17 +1101,8 @@ static void report_function(pTHX_ const OP *op, const entry_t *entry) {
         call = without_parentheses(unit, call);
         operands = operands_of_call(aTHX_ unit, &call, av_count(singles));
     }
-    if (!operands) { SvREFCNT_dec_NN(singles); return; }
-    result = newHV();
-    (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
-    (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
-    (void)hv_stores(result, "file", newSVpv(unit->name, 0));
-    (void)hv_stores(result, "text", newSVpv(name->text, 0));
-    (void)hv_stores(result, "line", newSVuv(PLACE_LINE(name->start)));
-    (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(name->start)));
-    (void)hv_stores(result, "operands", newRV_noinc((SV *)operands));
-    (void)hv_stores(result, "singles", newRV_noinc((SV *)singles));
-    av_push(recording.functions, newRV_noinc((SV *)result));
+    if (operands) add_function(aTHX_ op, unit, &unit->tokens[call.name], operands, singles);
+    else SvREFCNT_dec_NN(singles);
 }
 
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
@@ -1081,6 +1122,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     }
     report_dereference(aTHX_ op, entry);
     report_function(aTHX_ op, entry);
+    report_match(aTHX_ op, entry);
     if (written) whole = report(aTHX_ written, unit, parent);
     for (i = 0; kid; kid = OpSIBLING(kid), i++) {
         const reach_t reach = only_in(unit, report(aTHX_ kid, unit, parent));
@@ -1187,6 +1229,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
         made.at = place_now(aTHX_ unit);
         if (completes_expression(aTHX_ type)) made.expression = expression_now(aTHX_ unit);
         else if (is_dereference(type)) made.expression = dereferenced_now(aTHX_ unit, op, type);
+        else if (is_match(type)) made.expression = matched_now(aTHX_ unit);
         else made.call = call_now(aTHX_ unit, type);
     }
     entry = remember(op); made.op = op; *entry = made;

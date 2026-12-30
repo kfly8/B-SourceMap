@@ -63,6 +63,13 @@ subtest 'one operand' => sub {
     is functions_in('sub { lc($x) eq "a" ? 1 : 2; lc $x eq "a" }'), [ 'lc <$x>', 'lc <$x>' ], 'before an operator';
 };
 
+subtest 'a match' => sub {
+    is functions_in('sub { $x->{a} =~ /b/; 1 + $x !~ m{b}; f($x) =~ $y; $x =~ "b" . $y }'), [ '=~ <$x->{a}>', '!~ <$x>', '=~ <f($x)>', '=~ <$x>' ], 'of a pattern, or an expression';
+    is functions_in('sub { $x =~ s/a/$y/; $x{a} =~ s{a}{ $y =~ /b/ }e; $x =~ tr/a/b/r; $x =~ y/a/b/ }'), [ '=~ <$x>', '=~ <$x{a}>', '=~ <$x>', '=~ <$x>' ], 'a substitution, but not in the text of it';
+    is functions_in('sub { return $x =~ /a/ ? lc $y =~ /b/ : 1; $x || $y =~ /c/ }'), [ '=~ <$x>', 'lc <$y =~ /b/>', '=~ <$y>', '=~ <$y>' ], 'in an expression';
+    is functions_in('sub { /a/; s/a/b/; tr/a/b/; split /,/, $x; grep { /a/ } $x =~ /b/g }'), ['=~ <$x>'], 'but not of $_';
+};
+
 subtest 'so many operands' => sub {
     is functions_in('sub { substr $x, 0, 1; substr($x, 1) = 2; index $x, f 1 }'), [ 'substr <$x> <0> <1>', 'substr <$x> <1>', 'index <$x> <f 1>' ], 'each is one value';
 };
@@ -80,12 +87,22 @@ subtest 'what is left out' => sub {
     is functions_in("\n#line 100\nsub { say \$x, 1 }"), [], 'another line than it says';
 };
 
+subtest 'a sprintf that becomes a multiconcat' => sub {
+    my $path = write_module('sub shown { my $text = sprintf "%s-%s", $_[0], $_[1]; $text } 1');
+    B::SourceMap->record($path, sub { require $path });
+    my ($function) = B::SourceMap->functions->@*;
+    my $op = B::svref_2object(\&main::shown)->ROOT->first->first->sibling;
+    is $op->name, 'multiconcat', 'it does';
+    ok +(grep { $_ == $$op } $function->{multiconcat}->@*), 'its address is one of these';
+};
+
 subtest 'what else is known' => sub {
     my $path = write_module(q{use feature 'say'; sub total { say 1, $_[0] } 1});
     B::SourceMap->record($path, sub { require $path });
     my ($function) = B::SourceMap->functions->@*;
     my $op = B::svref_2object(\&main::total)->ROOT->first->first->sibling;
     is $function, { op => 'say', address => $$op, file => $path, text => 'say', line => 1, column => 31, operands => [ T(), T() ] }, 'the op and the place';
+    is $function->{multiconcat}, undef, 'and no more';
     is B::SourceMap->functions, [$function], 'the same when asked again';
     B::SourceMap->record($path, sub { });
     is B::SourceMap->functions, [], 'only of the last recording';
