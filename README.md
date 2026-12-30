@@ -192,8 +192,9 @@ Returns a reference to an array of the functions of Perl that were called in the
 defined: `print`, `printf`, `say`, `sprintf`, `join`, `pack`, `die`, `warn`, `substr`, `index`, `rindex`, `lc`, `uc`,
 `lcfirst`, `ucfirst`, `fc`, `quotemeta`, `chr`, `ord`, `hex`, `oct`, `int`, `abs`, `sqrt`, `sin`, `cos`, `exp`, `log`,
 and the signs `-` and `~` in front of an operand. So is what a pattern is matched against: `$name` in `$name =~ /a/`, with
-`match`, `subst`, `trans` or `transr` as the op, and `=~` or `!~` as the text. Each one is a hash. Those whose operands are not known one by one are left out,
-and those about `$_` that do not name it.
+`match`, `subst`, `trans` or `transr` as the op, and `=~` or `!~` as the text.
+
+Each one is a hash. Those whose operands are not known one by one are left out, and those about `$_` that do not name it.
 
 - op, address, file, line, column, text
 
