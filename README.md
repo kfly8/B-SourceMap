@@ -180,6 +180,33 @@ what is in a quote, and the `${$x}` of `@${$x}`.
     dereferences inside of this one: 0 for `$x`, and 2 for `$x->{a}[0]`. When the first child is a `rv2hv` or a `rv2av` itself,
     as in `f()->{a}[0]`, the `multideref` starts with that one.
 
+## functions
+
+```perl
+my $operators = B::SourceMap->record($path, $code);
+my $functions = B::SourceMap->functions;
+```
+
+Returns a reference to an array of the functions of Perl that were called in the last recording, with their operands:
+`"Hello "` and `$user->{name}` in `say "Hello ", $user->{name}`. These are the ones that give a warning when an operand is not
+defined: `print`, `printf`, `say`, `sprintf`, `join`, `pack`, `die`, `warn`, `substr`, `index`, `rindex`, `lc`, `uc`,
+`lcfirst`, `ucfirst`, `fc`, `quotemeta`, `chr`, `ord`, `hex`, `oct`, `int`, `abs`, `sqrt`, `sin`, `cos`, `exp`, `log`,
+and the signs `-` and `~` in front of an operand. Each one is a hash. Those whose operands are not known one by one are left out,
+such as `say qw(a b), $x`, and those about `$_` that do not name it.
+
+- op, address, file, line, column, text
+
+    As for an operator. The text is the name of the function.
+
+- operands
+
+    ```perl
+    [ { line => 5, column => 8, end_line => 5, end_column => 16, is_single => 1 }, ... ]
+    ```
+
+    Where each one is. The handle of `print $handle ...` is none of them. With `is_single`, it always is one value when the function
+    is called, and not a list such as `@names`. There is no line or column when the place is not known.
+
 ## start, stop
 
 ```perl

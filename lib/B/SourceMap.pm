@@ -21,16 +21,18 @@ sub start ($class, @paths) {
 }
 
 # Of the last recording: what is not looked at yet, with the lines of the files as they were then
-my (@recorded, %recorded_lines);
-my $dereferences;
+my (@recorded, @recorded_functions, %recorded_lines);
+my ($dereferences, $functions);
 
 sub stop ($class) {
-    my ($found, $recorded) = _stop();
+    my ($found, $recorded, $called) = _stop();
     my %lines;
-    $lines{ $_->{file} } //= _read_lines($_->{file}) for @$recorded;
+    $lines{ $_->{file} } //= _read_lines($_->{file}) for @$recorded, @$called;
     undef $dereferences;
-    @recorded       = @$recorded;
-    %recorded_lines = %lines;
+    undef $functions;
+    @recorded           = @$recorded;
+    @recorded_functions = @$called;
+    %recorded_lines     = %lines;
 
     for my $operator (@$found) {
         if (my $place = delete $operator->{string}) {
@@ -58,7 +60,31 @@ sub dereferences ($class) {
             $dereference->{operand} = _dereferenced((delete $dereference->@{ qw(operand end) }), $recorded_lines{ $dereference->{file} }) or next;
             push @found, $dereference;
         }
-        %recorded_lines = ();
+        \@found;
+    };
+}
+
+sub functions ($class) {
+    return $functions //= do {
+        my @found;
+        for my $function (splice @recorded_functions) {
+            my $lines   = $recorded_lines{ $function->{file} };
+            my $singles = delete $function->{singles};
+            # A "#line" may claim a place that is not the real one
+            next if !_is_there($function, $lines);
+            my @ranges;
+            for my $index (0 .. $#$singles) {
+                my $places  = $function->{operands}[$index];
+                my $is_sure = pop @$places;
+                my $range   = @$places && _trimmed($places, $is_sure, $lines) || {};
+                $range->{is_single} = 1 if $singles->[$index];
+                push @ranges, $range;
+            }
+            # Without any, it is about $_
+            next if !grep { $_->{line} } @ranges;
+            $function->{operands} = \@ranges;
+            push @found, $function;
+        }
         \@found;
     };
 }
@@ -368,6 +394,33 @@ For a C<rv2hv> and a C<rv2av>. The optimizer of perl makes a single op, a C<mult
 this module has seen the ops. Its first child is the innermost op, which has this address. The level is the number of
 dereferences inside of this one: 0 for C<$x>, and 2 for C<< $x->{a}[0] >>. When the first child is a C<rv2hv> or a C<rv2av> itself,
 as in C<< f()->{a}[0] >>, the C<multideref> starts with that one.
+
+=back
+
+=head2 functions
+
+    my $operators = B::SourceMap->record($path, $code);
+    my $functions = B::SourceMap->functions;
+
+Returns a reference to an array of the functions of Perl that were called in the last recording, with their operands:
+C<"Hello "> and C<< $user->{name} >> in C<< say "Hello ", $user->{name} >>. These are the ones that give a warning when an operand is not
+defined: C<print>, C<printf>, C<say>, C<sprintf>, C<join>, C<pack>, C<die>, C<warn>, C<substr>, C<index>, C<rindex>, C<lc>, C<uc>,
+C<lcfirst>, C<ucfirst>, C<fc>, C<quotemeta>, C<chr>, C<ord>, C<hex>, C<oct>, C<int>, C<abs>, C<sqrt>, C<sin>, C<cos>, C<exp>, C<log>,
+and the signs C<-> and C<~> in front of an operand. Each one is a hash. Those whose operands are not known one by one are left out,
+such as C<say qw(a b), $x>, and those about C<$_> that do not name it.
+
+=over 4
+
+=item op, address, file, line, column, text
+
+As for an operator. The text is the name of the function.
+
+=item operands
+
+    [ { line => 5, column => 8, end_line => 5, end_column => 16, is_single => 1 }, ... ]
+
+Where each one is. The handle of C<print $handle ...> is none of them. With C<is_single>, it always is one value when the function
+is called, and not a list such as C<@names>. There is no line or column when the place is not known.
 
 =back
 

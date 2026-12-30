@@ -90,6 +90,14 @@ operator does. After a sigil it is a block, or a name.
 The optimizer makes a single `multideref` of `$x->{a}[0]{b}`. All that it keeps of the ops before is the one that runs first, as its
 child. So each dereference comes with the address of this op, and with the number of the ones inside of it.
 
+## The operands of a function
+
+`say A, B` is a list for the parser: `say` is at some height, the list is one above it, and the commas of this list are one above the
+list. A comma that belongs to one of the operands, as in `say join(',', $x), 1`, is in brackets or higher. So the operands are what is
+between the commas of the right height. A handle, and the parentheses of `say(...)`, make the list one higher each.
+
+The number of the operands has to be the one of the ops. It is not for `qw(a b)`, which is a single token, and then there is no answer.
+
 ## When the ops are read
 
 The ops of a sub or a file are looked at when perl makes its last op, `leavesub` or `leaveeval`: all of them are there,
@@ -131,6 +139,8 @@ Each one was a real defect of an earlier version. The tests keep them away.
 - It also puts parentheses around each condition, which must not change any op, and another operator in front of
   these, which must get all of the condition as its operand.
 - `author/verify-dereferences.pl` puts parentheses around all that is dereferenced, and compares what `B::Deparse` makes of both.
+- `author/verify-functions.pl` puts a variable of its own in the place of each operand, and looks in the ops for this variable: it has to
+  be the same operand of the same function.
 - `t/03_property.t` makes expressions at random, together with the places of their operators.
 - `t/02_same_optree.t` compares the ops with and without the hooks.
 - `t/04_again.t` lets Perl reuse the memory of many ops.
@@ -138,7 +148,7 @@ Each one was a real defect of an earlier version. The tests keep them away.
 
 ## Not done yet
 
-- Prefix operators (`!`, `++`), function calls and assignments.
+- Prefix operators such as `!` and `++`, calls of subs, and assignments.
 - An interface in C, for tools that want the place of an op while perl compiles.
 - `(0)x3`, where the lexer calls no hook for the `x`.
 - `$x < $y < $z`: the second op does not hold its left operand.

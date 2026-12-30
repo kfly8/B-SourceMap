@@ -2,6 +2,8 @@ Revision history for Perl extension B-SourceMap
 
 {{$NEXT}}
 
+    - Tell where the operands of functions such as print, join and lc are, with "functions"
+
 v0.0.6 2026-12-29T16:06:26Z
 
     - Tell what is dereferenced, or has a method called on it, with "dereferences"

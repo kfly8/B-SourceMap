@@ -50,6 +50,16 @@ typedef struct {
     dereferenced_t dereferenced;
 } expression_t;
 
+/* A function with its operands, as the tokens from its name to the one after them */
+typedef struct {
+    int     type;           /* 0 when there is none */
+    Size_t  name;
+    Size_t  start;          /* after the name, and the "(" if there is one */
+    Size_t  end;
+    U32     depth;          /* of the operands. The commas between them are one higher. */
+    bool    has_handle;     /* print $handle LIST */
+} call_t;
+
 /* One run of the parser over one file. A file that carries others inside, as App::FatPacker
  * makes them, is parsed by several parsers at once, all under the same name. */
 typedef struct {
@@ -68,6 +78,7 @@ typedef struct {
     bool      quoted;
     place_t   at;
     expression_t expression;
+    call_t    call;
 } entry_t;
 
 /* The first and the last place reached while an operand was made. */
@@ -104,6 +115,7 @@ static PER_THREAD struct {
     UV       entry_count;
     AV      *results;
     AV      *dereferences;
+    AV      *functions;
 } recording;
 
 static Perl_check_t previous_check[MAXO];
@@ -887,6 +899,172 @@ static void report_dereference(pTHX_ const OP *op, const entry_t *entry) {
     av_push(recording.dereferences, newRV_noinc((SV *)result));
 }
 
+/* ---- Functions ---- */
+
+/* The name in the source, for those that say so when a value is not defined, or is no number */
+static const char *name_of_function(int type) {
+    switch (type) {
+        case OP_PRTF: return "printf";
+        case OP_NEGATE: case OP_I_NEGATE: return "-";
+        case OP_COMPLEMENT: case OP_NCOMPLEMENT: case OP_SCOMPLEMENT: return "~";
+        case OP_PRINT: case OP_SAY: case OP_SPRINTF: case OP_JOIN: case OP_PACK: case OP_DIE: case OP_WARN:
+        case OP_SUBSTR: case OP_INDEX: case OP_RINDEX:
+        case OP_LC: case OP_UC: case OP_LCFIRST: case OP_UCFIRST: case OP_FC: case OP_QUOTEMETA: case OP_CHR: case OP_ORD:
+        case OP_HEX: case OP_OCT: case OP_INT: case OP_ABS: case OP_SQRT: case OP_SIN: case OP_COS: case OP_EXP: case OP_LOG:
+            return PL_op_name[type];
+        default: return NULL;
+    }
+}
+
+static bool is_comma(const token_t *token) { return !token->is_word && listed(" , => ", token->text); }
+
+/* The name before the operands that end here, or the count when it is not found. It is lower than all of them. */
+static Size_t name_before(const unit_t *unit, Size_t end, U32 depth) {
+    const token_t *tokens = unit->tokens;
+    Size_t i = end;
+    while (i > 0) {
+        i--;
+        if (tokens[i].depth == depth) return i;
+        if (is_close(&tokens[i])) { if (!to_opening(tokens, &i)) break; }
+        else if (tokens[i].depth < depth) break;
+    }
+    return unit->count;
+}
+
+/* The token after the operands: the ")", or the one that the parser holds. Or the count when it is not known. */
+static Size_t end_of_operands(pTHX_ const unit_t *unit, bool in_parentheses) {
+    const token_t *last = unit->count ? &unit->tokens[unit->count - 1] : NULL;
+    if (!last) return 0;
+    if (in_parentheses) return *last->text == ')' ? unit->count - 1 : unit->count;
+    return PL_parser->yychar == NO_LOOKAHEAD || last->depth || last->start < place_of(aTHX_ PL_parser->oldbufptr) ? unit->count : unit->count - 1;
+}
+
+/*
+ * What the parser has just read as one of these, when it makes the op:
+ *
+ *   NAME LIST   NAME HANDLE LIST   NAME ( LIST )   NAME ( HANDLE LIST )
+ */
+static call_t call_now(pTHX_ const unit_t *unit, int type) {
+    static const call_t none = { 0, 0, 0, 0, 0, FALSE };
+    const char *name = name_of_function(type);
+    const int length = PL_parser->yylen;
+    const U32 depth = PL_parser->ps - PL_parser->stack - length + 1;
+    const bool in_parentheses = length >= 4;
+    call_t call = none;
+    if (!name || length < 2 || length > 5) return none;
+    call.type = type;
+    call.has_handle = length == 3 || length == 5;
+    call.depth = depth + 1 + in_parentheses + call.has_handle;
+    if (call.has_handle && type != OP_PRINT && type != OP_SAY && type != OP_PRTF) return none;
+    call.end = end_of_operands(aTHX_ unit, in_parentheses);
+    if (call.end == unit->count) return none;
+    call.name = name_before(unit, call.end, depth);
+    call.start = call.name + 1 + in_parentheses;
+    return call.name < unit->count && strEQ(unit->tokens[call.name].text, name) ? call : none;
+}
+
+/* An op that is always one value, also in a list */
+static bool is_single(const OP *op) {
+    const OP *kid = op->op_flags & OPf_KIDS ? cUNOPx(op)->op_first : NULL;
+    if ((op->op_flags & OPf_WANT) == OPf_WANT_SCALAR) return TRUE;
+    switch (op->op_type) {
+        case OP_CONST: case OP_PADSV: case OP_RV2SV: case OP_AELEM: case OP_HELEM: return TRUE;
+        case OP_COND_EXPR: kid = OpSIBLING(kid); return is_single(kid) && is_single(OpSIBLING(kid));
+        case OP_AND: case OP_OR: case OP_DOR: return is_single(kid) && OpHAS_SIBLING(kid) && is_single(OpSIBLING(kid));
+        case OP_NULL: return kid && !OpHAS_SIBLING(kid) && is_single(kid);
+        default: return cBOOL(PL_opargs[op->op_type] & OA_RETSCALAR);
+    }
+}
+
+/* The next operand of the op, after the mark and the handle */
+static const OP *operand_from(const OP *kid) {
+    while (kid && (kid->op_type == OP_PUSHMARK || (kid->op_type == OP_NULL && kid->op_targ == OP_PUSHMARK))) kid = OpSIBLING(kid);
+    return kid;
+}
+
+/* print HANDLE ( LIST ) */
+static call_t without_parentheses(const unit_t *unit, call_t call) {
+    Size_t start = call.start;
+    /* The handle is a block, or lower */
+    if (call.has_handle && *unit->tokens[start].text == '{') start = next_of(unit, start + 1, " } ") + 1;
+    while (start < call.end && unit->tokens[start].depth < call.depth) start++;
+    if (start < call.end && *unit->tokens[start].text == '(' && next_of(unit, start + 1, " ) ] } ") + 1 == call.end) {
+        call.start = start + 1;
+        call.end--;
+        call.depth++;
+        call.has_handle = FALSE;
+    }
+    return call;
+}
+
+/* The place of an operand, up to the token at the end of it. The first one may follow a handle. */
+static AV *place_of_operand(pTHX_ const unit_t *unit, const call_t *call, Size_t start, Size_t end) {
+    const bool is_after_handle = call->has_handle && start == call->start;
+    range_t range = { TRUE, FALSE, 0, 0, 0 };
+    AV *places;
+    if (is_after_handle) range = expression_from(unit, end, call->depth).range;
+    else range.after = unit->tokens[start - 1].end;
+    if (!range.known) return newAV();
+    range.before = unit->tokens[end].start;
+    places = places_of(aTHX_ unit, range);
+    av_push(places, boolSV(!is_after_handle));
+    return places;
+}
+
+/* The places of so many operands, or NULL when it is another number of them. A comma is one higher than what is around it, unless
+ * it belongs to one of the operands. */
+static AV *operands_of_call(pTHX_ const unit_t *unit, const call_t *call, Size_t count) {
+    const token_t *tokens = unit->tokens;
+    AV *operands = newAV();
+    Size_t start = call->start, i;
+    for (i = start; i < call->end; i++) {
+        if (is_open(&tokens[i])) i = next_of(unit, i + 1, " ) ] } ");
+        else if (is_comma(&tokens[i]) && !tokens[i].depth) break;
+        else if (is_comma(&tokens[i]) && tokens[i].depth == call->depth + 1) {
+            av_push(operands, newRV_noinc((SV *)place_of_operand(aTHX_ unit, call, start, i)));
+            start = i + 1;
+        }
+    }
+    /* There may be nothing after the last comma */
+    if (i == call->end && (start < i || start == call->start)) av_push(operands, newRV_noinc((SV *)place_of_operand(aTHX_ unit, call, start, i)));
+    if (i == call->end && av_count(operands) == count) return operands;
+    SvREFCNT_dec_NN(operands);
+    return NULL;
+}
+
+static void report_function(pTHX_ const OP *op, const entry_t *entry) {
+    const unit_t *unit;
+    const token_t *name;
+    const OP *kid;
+    call_t call = entry->call;
+    HV *result;
+    AV *operands, *singles;
+    if (!entry->op || !call.type || op->op_type != call.type || !(op->op_flags & OPf_KIDS)) return;
+    unit = &recording.units[entry->unit];
+    name = &unit->tokens[call.name];
+    kid = operand_from(cUNOPx(op)->op_first);
+    if (call.has_handle && kid) kid = OpSIBLING(kid);
+    singles = newAV();
+    for (; kid; kid = OpSIBLING(kid)) av_push(singles, boolSV(is_single(kid)));
+    operands = operands_of_call(aTHX_ unit, &call, av_count(singles));
+    if (!operands) {
+        call = without_parentheses(unit, call);
+        operands = operands_of_call(aTHX_ unit, &call, av_count(singles));
+    }
+    /* A list such as qw(a b) is more than one operand */
+    if (!operands) { SvREFCNT_dec_NN(singles); return; }
+    result = newHV();
+    (void)hv_stores(result, "op", newSVpv(PL_op_name[op->op_type], 0));
+    (void)hv_stores(result, "address", newSVuv(PTR2UV(op)));
+    (void)hv_stores(result, "file", newSVpv(unit->name, 0));
+    (void)hv_stores(result, "text", newSVpv(name->text, 0));
+    (void)hv_stores(result, "line", newSVuv(PLACE_LINE(name->start)));
+    (void)hv_stores(result, "column", newSVuv(PLACE_COLUMN(name->start)));
+    (void)hv_stores(result, "operands", newRV_noinc((SV *)operands));
+    (void)hv_stores(result, "singles", newRV_noinc((SV *)singles));
+    av_push(recording.functions, newRV_noinc((SV *)result));
+}
+
 /* Lists the operators from the outside to the inside, and returns the reach of the op. */
 static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
     static const reach_t nothing = { FALSE, FALSE, 0, 0, 0 };
@@ -903,6 +1081,7 @@ static reach_t report(pTHX_ const OP *op, U32 unit, SSize_t parent) {
         parent = av_top_index(recording.results);
     }
     report_dereference(aTHX_ op, entry);
+    report_function(aTHX_ op, entry);
     if (written) whole = report(aTHX_ written, unit, parent);
     for (i = 0; kid; kid = OpSIBLING(kid), i++) {
         const reach_t reach = only_in(unit, report(aTHX_ kid, unit, parent));
@@ -1009,6 +1188,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
         made.at = place_now(aTHX_ unit);
         if (completes_expression(aTHX_ type)) made.expression = expression_now(aTHX_ unit);
         else if (is_dereference(type)) made.expression = dereferenced_now(aTHX_ unit, op, type);
+        else made.call = call_now(aTHX_ unit, type);
     }
     entry = remember(op); made.op = op; *entry = made;
     checked = previous_check[type](aTHX_ op);
@@ -1016,6 +1196,7 @@ static OP *on_check(pTHX_ OP *op, int type) {
         entry = remember(checked); made.op = checked;
         /* $x = $y + 1 becomes the "add", which is not new */
         if (!made.expression.range.known) made.expression = entry->expression;
+        if (!made.call.type) made.call = entry->call;
         *entry = made;
     }
     report_body(aTHX_ checked, type);
@@ -1056,10 +1237,11 @@ _start(AV *paths)
     for (i = 0; i <= av_top_index(paths); i++) av_push(recording.paths, newSVsv(*av_fetch(paths, i, FALSE)));
     recording.results = newAV();
     recording.dereferences = newAV();
+    recording.functions = newAV();
     recording.entry_size = 4096; Newxz(recording.entries, recording.entry_size, entry_t);
     recording.active = TRUE;
 
-# The operators, and what is dereferenced
+# The operators, what is dereferenced, and the functions
 void
 _stop()
   PREINIT:
@@ -1071,10 +1253,11 @@ _stop()
     Safefree(recording.units); recording.units = NULL; recording.unit_count = 0;
     Safefree(recording.entries); recording.entries = NULL; recording.entry_size = recording.entry_count = 0;
     SvREFCNT_dec(recording.paths); recording.paths = NULL;
-    EXTEND(SP, 2);
+    EXTEND(SP, 3);
     mPUSHs(newRV_noinc((SV *)recording.results));
     mPUSHs(newRV_noinc((SV *)recording.dereferences));
-    recording.results = recording.dereferences = NULL;
+    mPUSHs(newRV_noinc((SV *)recording.functions));
+    recording.results = recording.dereferences = recording.functions = NULL;
 
 SV *
 _tokens()
