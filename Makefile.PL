@@ -11,7 +11,7 @@ use ExtUtils::MakeMaker 6.64;
 my %WriteMakefileArgs = (
     NAME     => 'B::SourceMap',
     DISTNAME => 'B-SourceMap',
-    VERSION  => 'v0.0.7',
+    VERSION  => 'v0.0.8',
     EXE_FILES => [glob('script/*'), glob('bin/*')],
     CONFIGURE_REQUIRES => {
   "ExtUtils::MakeMaker" => "6.64"
