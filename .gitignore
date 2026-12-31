@@ -29,7 +29,8 @@ cover_db/
 MYMETA.*
 
 /B-SourceMap-*
-lib/B/SourceMap.c
+/SourceMap.c
+/SourceMap.bs
 
 cpanfile.snapshot
 /.camello-cache/
